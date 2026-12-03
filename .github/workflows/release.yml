@@ -2,14 +2,23 @@
 # DRAFT release. Nothing is public until a human has tested the draft and
 # pressed "Publish release". See docs/RELEASING.md (release notes come from
 # packaging/release-notes.md + the version's CHANGELOG.md section).
+#
+# On a pull request to main (develop -> main) it is a dry run: same build and
+# packaging, no tests (CI runs them) and no release.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   version:
@@ -21,16 +30,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: v
-        name: Tag must match Cargo.toml
+        name: Version is consistent
         run: |
-          tag="${GITHUB_REF_NAME#v}"
-          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
-          if [ "$tag" != "$cargo_version" ]; then
-            echo "::error::tag v$tag does not match Cargo.toml version $cargo_version"
-            exit 1
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            if [ "$tag" != "$version" ]; then
+              echo "::error::tag v$tag does not match Cargo.toml version $version"
+              exit 1
+            fi
+          else
+            # main only takes versions from develop (or an urgent hotfix/*).
+            if [ "$GITHUB_HEAD_REF" != "develop" ] && [[ "$GITHUB_HEAD_REF" != hotfix/* ]]; then
+              echo "::error::PRs to main come from develop (or hotfix/*), not $GITHUB_HEAD_REF"
+              exit 1
+            fi
+            # Going to main: the version must be new and have its changelog.
+            if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+              echo "::error::v$version is already tagged: bump the version in Cargo.toml"
+              exit 1
+            fi
+            if ! grep -qF "## [$version]" CHANGELOG.md; then
+              echo "::error::CHANGELOG.md has no '## [$version]' section"
+              exit 1
+            fi
           fi
-          echo "version=$tag" >> "$GITHUB_OUTPUT"
-          if [[ "$tag" == *-* ]]; then echo "prerelease=true"; else echo "prerelease=false"; fi >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-* ]]; then echo "prerelease=true"; else echo "prerelease=false"; fi >> "$GITHUB_OUTPUT"
 
   windows:
     name: Windows installer
@@ -43,6 +69,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test
+        if: github.event_name == 'push'
         run: cargo test --locked
       - name: Build
         run: cargo build --release --locked
@@ -84,6 +111,7 @@ jobs:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Test
+        if: github.event_name == 'push'
         run: cargo test --locked
       - name: Build (Apple Silicon)
         run: cargo build --release --locked --target aarch64-apple-darwin
@@ -103,6 +131,7 @@ jobs:
 
   draft:
     name: Draft release
+    if: github.event_name == 'push'
     needs: [version, windows, macos]
     runs-on: ubuntu-latest
     permissions:

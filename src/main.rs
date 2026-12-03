@@ -5,6 +5,7 @@
 //! source (poller) to the observers, and hands projections to Slint.
 
 mod gui;
+mod updates;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -22,16 +23,20 @@ use flowba::application::ports::{AttentionStore, Clock, EventStore, SessionStore
 use flowba::application::timeline::Timeline;
 use flowba::domain::{AttentionId, AttentionItem, SessionId};
 use flowba::infrastructure::clock::SystemClock;
+use flowba::infrastructure::desktop;
+use flowba::infrastructure::github_releases::GitHubReleases;
 use flowba::infrastructure::hook_setup::{HookSetup, HookState, shipped_hook};
 use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
 };
-use flowba::infrastructure::paths::{db_path, no_project_dir, system_env};
+use flowba::infrastructure::paths::{data_dir, db_path, no_project_dir, system_env};
 use flowba::infrastructure::sqlite::SqliteStore;
 use flowba::infrastructure::terminal::{self, ClaudeLaunch};
+use flowba::infrastructure::updater::{self, UpdaterArgs, install_kind};
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::window::UserAttentionType;
 use slint::{Model, ModelRc, Timer, TimerMode, VecModel};
+use updates::UpdateFlow;
 
 use gui::Filter;
 
@@ -99,6 +104,7 @@ struct Screen {
     hook: Option<HookSetup>,
     /// Result of the last connect/disconnect, shown under the banner.
     hook_detail: RefCell<String>,
+    updates: UpdateFlow,
 }
 
 impl Screen {
@@ -353,6 +359,18 @@ fn show_launch(app: &AppWindow, note: String, ok: bool) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Started by a previous Flowba to install an update: no window.
+    if let Some(args) = UpdaterArgs::parse(std::env::args_os().skip(1)) {
+        updater::run(&args);
+        return Ok(());
+    }
+
+    let data = data_dir(system_env);
+    updater::clean_updates(&data);
+    let install = std::env::current_exe()
+        .map(|exe| install_kind(&exe))
+        .unwrap_or(updater::InstallKind::Portable);
+
     let app = AppWindow::new()?;
     let stores = open_stores();
 
@@ -386,9 +404,57 @@ fn main() -> Result<(), slint::PlatformError> {
         newest_attention: Cell::default(),
         hook: HookSetup::from_env(system_env),
         hook_detail: RefCell::default(),
+        updates: UpdateFlow::start(Arc::new(GitHubReleases::default()), install.clone(), &data),
     });
     app.set_version(flowba::VERSION.into());
+    app.set_check_updates(screen.updates.checks_enabled());
+    app.set_data_path(db_path(system_env).display().to_string().into());
+
+    // After an update the registered hook is the previous version's: an
+    // installed Flowba refreshes its own entry (with a backup) by itself.
+    let outdated = screen
+        .hook
+        .as_ref()
+        .is_some_and(|h| matches!(h.state(), Ok(HookState::Outdated)));
+    if outdated && install.updates_in_place() {
+        screen.connect_hook();
+    }
     screen.refresh_hook();
+
+    app.on_install_update({
+        let screen = screen.clone();
+        move || {
+            if let Some(app) = screen.app.upgrade() {
+                screen.updates.install(&app);
+            }
+        }
+    });
+    app.on_check_updates_now({
+        let screen = screen.clone();
+        move || {
+            if let Some(app) = screen.app.upgrade() {
+                screen.updates.check_now(&app);
+            }
+        }
+    });
+    app.on_set_check_updates({
+        let screen = screen.clone();
+        move |on| {
+            if let Some(app) = screen.app.upgrade() {
+                screen.updates.set_checks_enabled(&app, on);
+            }
+        }
+    });
+    app.on_open_data_folder({
+        let screen = screen.clone();
+        move || {
+            let db = db_path(system_env);
+            let folder = db.parent().unwrap_or(Path::new("."));
+            if let (Err(e), Some(app)) = (desktop::open_folder(folder), screen.app.upgrade()) {
+                show_launch(&app, format!("No se pudo abrir la carpeta: {e}"), false);
+            }
+        }
+    });
 
     app.on_connect_hook({
         let screen = screen.clone();
@@ -418,6 +484,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 *screen.note.borrow_mut() = format!("error leyendo eventos: {}", e.message());
             }
             screen.refresh(feed.take_dirty());
+            if let Some(app) = screen.app.upgrade() {
+                screen.updates.poll(&app);
+            }
         }
     });
 
