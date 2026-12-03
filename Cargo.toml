@@ -1,0 +1,19 @@
+[package]
+name = "flowba"
+version = "0.1.0"
+edition = "2024"
+description = "Flowba — one place, every agent, full control. Local supervisor for Claude Code sessions."
+license = "MIT"
+build = "build.rs"
+
+[[bin]]
+name = "flowba"
+path = "src/main.rs"
+
+[dependencies]
+slint = "1.19"
+# Bundled SQLite: compiled from C via `cc`. Added in phase 1 to verify the MSVC toolchain early.
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+[build-dependencies]
+slint-build = "1.19"

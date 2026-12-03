@@ -1,0 +1,455 @@
+import { Button, ListView, ScrollView } from "std-widgets.slint";
+
+// ---------- Data contracts (filled from Rust) ----------
+
+// status: "active" | "waiting" | "error" | "done"
+export struct SidebarRow {
+    is-header: bool,
+    label: string,
+    detail: string,
+    status: string,
+    session-id: string,
+}
+
+// origin: "observed" (seen via hooks) | "declared" (stated by Claude)
+export struct TimelineRow {
+    session-id: string,
+    session-label: string,
+    time: string,
+    description: string,
+    kind: string,
+    status: string,
+    origin: string,
+    tool: string,
+    command: string,
+    files: string,
+    result: string,
+    grouped: int,
+    expanded: bool,
+}
+
+export struct AttentionRow {
+    id: int,
+    session-label: string,
+    time: string,
+    kind: string,
+    message: string,
+}
+
+// ---------- Theme ----------
+
+global Palette {
+    out property <color> bg: #0d1117;
+    out property <color> panel: #161b22;
+    out property <color> panel-hover: #1c2330;
+    out property <color> border: #30363d;
+    out property <color> text: #e6edf3;
+    out property <color> muted: #8b949e;
+    out property <color> accent: #58a6ff;
+    out property <color> active: #3fb950;
+    out property <color> waiting: #d29922;
+    out property <color> error: #f85149;
+    out property <color> done: #6e7681;
+    out property <color> declared: #bc8cff;
+}
+
+// ---------- Small building blocks ----------
+
+component StatusDot inherits Rectangle {
+    in property <string> status;
+    width: 9px;
+    height: 9px;
+    border-radius: 4.5px;
+    background: status == "active" ? Palette.active
+        : status == "waiting" ? Palette.waiting
+        : status == "error" ? Palette.error
+        : Palette.done;
+}
+
+component Badge inherits Rectangle {
+    in property <string> label;
+    in property <color> tone: Palette.muted;
+    border-radius: 4px;
+    background: tone.transparentize(0.85);
+    border-width: 1px;
+    border-color: tone.transparentize(0.5);
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        padding-top: 1px;
+        padding-bottom: 1px;
+        Text {
+            text: root.label;
+            color: root.tone;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component DetailLine inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> mono: false;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.label;
+            color: Palette.muted;
+            font-size: 12px;
+            width: 90px;
+        }
+        Text {
+            text: root.value;
+            color: Palette.text;
+            font-size: 12px;
+            font-family: root.mono ? "Consolas" : "";
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+// ---------- Sidebar ----------
+
+component SidebarEntry inherits Rectangle {
+    in property <SidebarRow> entry;
+    in property <bool> selected;
+    callback clicked();
+
+    background: entry.is-header ? transparent
+        : selected ? Palette.panel-hover
+        : touch.has-hover ? Palette.panel-hover.transparentize(0.4)
+        : transparent;
+    border-radius: 6px;
+
+    touch := TouchArea {
+        enabled: !entry.is-header;
+        clicked => { root.clicked(); }
+    }
+
+    VerticalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: entry.is-header ? 12px : 6px;
+        padding-bottom: entry.is-header ? 4px : 6px;
+        spacing: 2px;
+
+        if entry.is-header: Text {
+            text: entry.label;
+            color: Palette.muted;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+        }
+
+        if !entry.is-header: HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                StatusDot { status: entry.status; }
+            }
+            VerticalLayout {
+                spacing: 1px;
+                horizontal-stretch: 1;
+                Text {
+                    text: entry.label;
+                    color: Palette.text;
+                    overflow: elide;
+                }
+                Text {
+                    text: entry.detail;
+                    color: Palette.muted;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}
+
+// ---------- Timeline ----------
+
+component EventCard inherits Rectangle {
+    in property <TimelineRow> ev;
+    callback clicked();
+
+    background: touch.has-hover ? Palette.panel-hover : Palette.panel;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: ev.status == "error" ? Palette.error.transparentize(0.4)
+        : ev.status == "waiting" ? Palette.waiting.transparentize(0.5)
+        : Palette.border;
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: ev.time;
+                color: Palette.muted;
+                font-family: "Consolas";
+                width: 64px;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                StatusDot { status: ev.status; }
+            }
+            Text {
+                text: ev.description;
+                color: Palette.text;
+                overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            if ev.grouped > 1: Badge {
+                label: "×" + ev.grouped;
+                tone: Palette.accent;
+            }
+            Badge { label: ev.kind; }
+            Badge {
+                label: ev.origin == "declared" ? "declarado" : "observado";
+                tone: ev.origin == "declared" ? Palette.declared : Palette.muted;
+            }
+            VerticalLayout {
+                alignment: center;
+                Path {
+                    width: 10px;
+                    height: 10px;
+                    viewbox-width: 10;
+                    viewbox-height: 10;
+                    stroke: Palette.muted;
+                    stroke-width: 1.5px;
+                    commands: ev.expanded ? "M 2 4 L 5 7 L 8 4" : "M 4 2 L 7 5 L 4 8";
+                }
+            }
+        }
+
+        Text {
+            text: ev.session-label;
+            color: Palette.muted;
+            font-size: 11px;
+            overflow: elide;
+        }
+
+        if ev.expanded: Rectangle {
+            background: Palette.bg;
+            border-radius: 6px;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 6px;
+                if ev.tool != "": DetailLine { label: "Herramienta"; value: ev.tool; }
+                if ev.command != "": DetailLine { label: "Comando"; value: ev.command; mono: true; }
+                if ev.files != "": DetailLine { label: "Archivos"; value: ev.files; mono: true; }
+                if ev.result != "": DetailLine { label: "Resultado"; value: ev.result; }
+                if ev.tool == "" && ev.command == "" && ev.files == "" && ev.result == "": Text {
+                    text: "Sin detalles adicionales.";
+                    color: Palette.muted;
+                    font-size: 12px;
+                }
+            }
+        }
+    }
+}
+
+// ---------- Attention inbox ----------
+
+component AttentionCard inherits Rectangle {
+    in property <AttentionRow> item;
+    callback resolve();
+
+    background: Palette.panel-hover;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Palette.waiting.transparentize(0.5);
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 6px;
+            Badge { label: item.kind; tone: Palette.waiting; }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: item.time;
+                color: Palette.muted;
+                font-family: "Consolas";
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: item.message;
+            color: Palette.text;
+            wrap: word-wrap;
+        }
+        Text {
+            text: item.session-label;
+            color: Palette.muted;
+            font-size: 11px;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            alignment: end;
+            Button {
+                text: "Marcar atendido";
+                clicked => { root.resolve(); }
+            }
+        }
+    }
+}
+
+// ---------- Main window ----------
+
+export component AppWindow inherits Window {
+    title: "Flowba";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 960px;
+    min-height: 560px;
+    background: Palette.bg;
+    default-font-size: 13px;
+
+    in property <[SidebarRow]> sidebar;
+    in property <[TimelineRow]> timeline;
+    in property <[AttentionRow]> attention;
+    in property <string> selected-session;
+    in property <string> timeline-title: "Timeline global";
+    in property <int> active-sessions;
+    in property <string> data-note;
+
+    callback select-session(string);
+    callback toggle-event(int);
+    callback resolve-attention(int);
+
+    HorizontalLayout {
+        // Sidebar: projects and sessions
+        Rectangle {
+            width: 260px;
+            background: Palette.panel;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                VerticalLayout {
+                    padding-bottom: 8px;
+                    spacing: 2px;
+                    Text {
+                        text: "Flowba";
+                        color: Palette.text;
+                        font-size: 20px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "One place. Every agent. Full control.";
+                        color: Palette.muted;
+                        font-size: 11px;
+                    }
+                }
+                SidebarEntry {
+                    entry: { is-header: false, label: "Todas las sesiones", detail: root.active-sessions + " activas", status: "active", session-id: "" };
+                    selected: root.selected-session == "";
+                    clicked => { root.select-session(""); }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        for row in root.sidebar: SidebarEntry {
+                            entry: row;
+                            selected: !row.is-header && row.session-id == root.selected-session;
+                            clicked => { root.select-session(row.session-id); }
+                        }
+                    }
+                }
+                Text {
+                    text: root.data-note;
+                    color: Palette.waiting;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Palette.border; }
+
+        // Global timeline
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding: 16px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: root.timeline-title;
+                    color: Palette.text;
+                    font-size: 18px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.timeline.length + " eventos";
+                    color: Palette.muted;
+                    vertical-alignment: center;
+                }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for ev[i] in root.timeline: VerticalLayout {
+                    padding-bottom: 8px;
+                    EventCard {
+                        ev: ev;
+                        clicked => { root.toggle-event(i); }
+                    }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Palette.border; }
+
+        // Attention inbox
+        Rectangle {
+            width: 300px;
+            background: Palette.panel;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text {
+                        text: "Requiere atención";
+                        color: Palette.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Badge {
+                        label: root.attention.length;
+                        tone: root.attention.length > 0 ? Palette.waiting : Palette.muted;
+                    }
+                }
+                if root.attention.length == 0: Text {
+                    text: "Nada pendiente.";
+                    color: Palette.muted;
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for item in root.attention: VerticalLayout {
+                        padding-bottom: 8px;
+                        AttentionCard {
+                            item: item;
+                            resolve => { root.resolve-attention(item.id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
