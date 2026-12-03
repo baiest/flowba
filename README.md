@@ -18,7 +18,7 @@ what each agent is doing, in which project, and what it needs from you.
   turn that ends in the background flashes the taskbar.
 - **Names that say what a session is about**: yours (pinned), Claude Code's
   title, or an optional one written by Claude Code itself.
-- **Continue or start sessions**: resume any session in a terminal
+- **Work inside Flowba**: start or continue sessions without a terminal; write, see the answer and allow or deny with buttons. Terminals stay available as a secondary option
   (`claude --resume`), open a new one in any folder or without a project, and
   delete the ones you no longer need from Flowba.
 - **Local and private**: reads Claude Code's official hooks and stores

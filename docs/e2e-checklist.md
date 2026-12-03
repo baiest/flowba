@@ -133,6 +133,19 @@ Start a **new** Claude Code session in the test project.
       finish a turn: within seconds the card gets a short name; no extra
       session appears in Flowba nor in `claude --resume`.
 
+## 9b. Sessions inside Flowba
+- [ ] **Nueva sesión** opens no terminal window. Type a message: the answer
+      streams in; the card shows an icon that changes (thinking, editing…).
+- [ ] Ask for something that needs permission: **Permitir**, **Siempre en
+      esta sesión** and **Negar** each do what they say; the inbox item clears.
+- [ ] **Interrumpir** stops a long answer; you can keep writing afterwards.
+- [ ] Two sessions at once: each keeps its own box and pending permission.
+- [ ] Select a finished session and **Continuar**: no terminal, the box
+      appears, and Claude remembers the earlier conversation.
+- [ ] **Abrir en terminal** still opens a terminal on that session.
+- [ ] Close Flowba with a session running: no `claude` process is left.
+- [ ] Folders in the sidebar fold and unfold.
+
 ## 10. Persistence and robustness
 - [ ] Close and reopen Flowba: the history is still there.
 - [ ] With Flowba **closed**, use Claude Code: it works normally, and the events
