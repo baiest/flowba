@@ -190,3 +190,150 @@ pub fn untracked_file(path: &str, content: &str) -> FileChange {
     }
     file
 }
+
+/// A line-by-line difference (longest common subsequence). Past this many
+/// lines on either side it gives up on matching and shows all out, all in.
+const MAX_LCS_LINES: usize = 2000;
+
+fn line_diff(old: &str, new: &str, old_start: u32, new_start: u32) -> Vec<DiffLine> {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let line = |kind, o: Option<u32>, n: Option<u32>, text: &str| DiffLine {
+        kind,
+        old_no: o,
+        new_no: n,
+        text: text.to_string(),
+    };
+    let mut out = Vec::new();
+    let (mut o, mut n) = (old_start, new_start);
+    if a.len() > MAX_LCS_LINES || b.len() > MAX_LCS_LINES {
+        for t in &a {
+            out.push(line(LineKind::Removed, Some(o), None, t));
+            o += 1;
+        }
+        for t in &b {
+            out.push(line(LineKind::Added, None, Some(n), t));
+            n += 1;
+        }
+        return out;
+    }
+    // table[i][j]: length of the common run of a[i..] and b[j..]
+    let mut table = vec![vec![0u32; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            table[i][j] = if a[i] == b[j] {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            out.push(line(LineKind::Context, Some(o), Some(n), a[i]));
+            (i, j, o, n) = (i + 1, j + 1, o + 1, n + 1);
+        } else if i < a.len() && (j == b.len() || table[i + 1][j] >= table[i][j + 1]) {
+            // removals first, so a changed line reads "red, then green"
+            out.push(line(LineKind::Removed, Some(o), None, a[i]));
+            (i, o) = (i + 1, o + 1);
+        } else {
+            out.push(line(LineKind::Added, None, Some(n), b[j]));
+            (j, n) = (j + 1, n + 1);
+        }
+    }
+    out
+}
+
+/// Keeps `keep` lines around every change and folds the rest into one `…`.
+fn fold_context(lines: Vec<DiffLine>, keep: usize) -> Vec<DiffLine> {
+    let changed: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.kind != LineKind::Context)
+        .map(|(i, _)| i)
+        .collect();
+    let shown = |i: usize| changed.iter().any(|&c| c.abs_diff(i) <= keep);
+    let mut out = Vec::new();
+    let mut folded = false;
+    for (i, l) in lines.into_iter().enumerate() {
+        if shown(i) {
+            out.push(l);
+            folded = false;
+        } else if !folded {
+            folded = true;
+            out.push(DiffLine {
+                kind: LineKind::Hunk,
+                old_no: None,
+                new_no: None,
+                text: "…".into(),
+            });
+        }
+    }
+    out
+}
+
+fn start_line(file: &str, fragment: &str) -> u32 {
+    file.find(fragment).map_or(1, |at| {
+        u32::try_from(file[..at].matches('\n').count() + 1).unwrap_or(1)
+    })
+}
+
+/// What a file-changing tool call would do, drawn like a diff, before it runs.
+/// `input` is the tool's JSON input; `read` returns a file's current text.
+/// `None` for tools that do not change a file.
+pub fn proposed_change(
+    tool: &str,
+    input: &str,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Option<FileChange> {
+    let v: serde_json::Value = serde_json::from_str(input).ok()?;
+    let path = v["file_path"].as_str()?;
+    let current = read(path);
+    let text = |x: &serde_json::Value| x.as_str().unwrap_or_default().to_string();
+    let mut file = FileChange::new(path);
+    match tool {
+        "Edit" | "MultiEdit" => {
+            let edits: Vec<(String, String)> = if tool == "Edit" {
+                vec![(text(&v["old_string"]), text(&v["new_string"]))]
+            } else {
+                v["edits"]
+                    .as_array()?
+                    .iter()
+                    .map(|e| (text(&e["old_string"]), text(&e["new_string"])))
+                    .collect()
+            };
+            for (i, (old, new)) in edits.iter().enumerate() {
+                if i > 0 {
+                    file.lines.push(DiffLine {
+                        kind: LineKind::Hunk,
+                        old_no: None,
+                        new_no: None,
+                        text: "…".into(),
+                    });
+                }
+                let start = current.as_deref().map_or(1, |c| start_line(c, old));
+                file.lines.extend(line_diff(old, new, start, start));
+            }
+        }
+        "Write" => {
+            let content = text(&v["content"]);
+            file.kind = if current.is_some() {
+                ChangeKind::Modified
+            } else {
+                ChangeKind::Added
+            };
+            let full = line_diff(current.as_deref().unwrap_or(""), &content, 1, 1);
+            file.lines = fold_context(full, 3);
+        }
+        _ => return None,
+    }
+    for l in &file.lines {
+        match l.kind {
+            LineKind::Added => file.added += 1,
+            LineKind::Removed => file.removed += 1,
+            _ => {}
+        }
+    }
+    Some(file)
+}

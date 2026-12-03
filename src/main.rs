@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Local;
-use flowba::application::changes::{ChangeSource, ChangesResult, FileChange};
+use flowba::application::changes::{ChangeSource, ChangesResult, FileChange, proposed_change};
 use flowba::application::forget::forget_session;
 use flowba::application::live::PermissionPrompt;
 use flowba::application::observer::EventBus;
@@ -136,6 +136,9 @@ struct Screen {
     /// The answer of the running `git diff`, if any.
     changes_rx: RefCell<Option<Receiver<ChangesResult>>>,
     change_data: RefCell<Vec<FileChange>>,
+    /// The diff of the change a permission asks for, and whose it is.
+    perm_lines: Rc<VecModel<DiffRow>>,
+    perm_shown: RefCell<String>,
     /// The file whose diff is shown, so a refresh keeps it.
     change_path: RefCell<String>,
     /// When `git diff` last started; the open view re-asks every few seconds.
@@ -634,6 +637,41 @@ impl Screen {
 
     /// For a session Flowba runs itself: what it is doing now, the permission
     /// it waits on, and the writing box.
+    /// For a permission that changes a file: the change, drawn as a diff.
+    fn show_permission_diff(&self, app: &AppWindow, view: &live::LiveView) {
+        let Some(prompt) = &view.permission else {
+            self.perm_shown.borrow_mut().clear();
+            self.perm_lines.set_vec(Vec::new());
+            return;
+        };
+        // Once per request: the file does not change while it waits.
+        if *self.perm_shown.borrow() == prompt.request_id {
+            return;
+        }
+        *self.perm_shown.borrow_mut() = prompt.request_id.clone();
+        let cwd = view.cwd.clone();
+        let read = |path: &str| {
+            let p = Path::new(path);
+            let full = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                cwd.join(p)
+            };
+            std::fs::read_to_string(full).ok()
+        };
+        match proposed_change(&prompt.tool, &prompt.input, &read) {
+            Some(change) => {
+                let (rows, _) = gui::diff_rows(&change);
+                app.set_perm_width(gui::diff_width(&rows));
+                app.set_perm_file(change.path.as_str().into());
+                app.set_perm_added(i32::try_from(change.added).unwrap_or(i32::MAX));
+                app.set_perm_removed(i32::try_from(change.removed).unwrap_or(i32::MAX));
+                self.perm_lines.set_vec(rows);
+            }
+            None => self.perm_lines.set_vec(Vec::new()),
+        }
+    }
+
     fn show_live(&self, app: &AppWindow, selected: &str) {
         let view = self.live.view(selected);
         app.set_live(view.is_some());
@@ -649,6 +687,7 @@ impl Screen {
                 .as_ref()
                 .is_some_and(PermissionPrompt::can_allow_always),
         );
+        self.show_permission_diff(app, &view);
         app.set_live_permission(
             view.permission
                 .as_ref()
@@ -828,6 +867,8 @@ fn main() -> Result<(), slint::PlatformError> {
         changes: Arc::new(GitChanges),
         changes_rx: RefCell::default(),
         change_data: RefCell::default(),
+        perm_lines: Rc::new(VecModel::default()),
+        perm_shown: RefCell::default(),
         change_path: RefCell::default(),
         changes_at: Cell::new(None),
         change_files: Rc::new(VecModel::default()),
@@ -1018,6 +1059,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.set_sidebar(ModelRc::from(screen.sidebar.clone()));
     app.set_change_files(ModelRc::from(screen.change_files.clone()));
     app.set_change_lines(ModelRc::from(screen.change_lines.clone()));
+    app.set_perm_lines(ModelRc::from(screen.perm_lines.clone()));
     app.set_attention(ModelRc::from(screen.inbox.clone()));
     screen.refresh(true);
 

@@ -1,0 +1,14 @@
+{
+  "name": "flowba-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end tests: the real Flowba, driven through Windows UI Automation by Appium. Black box; knows nothing about Slint.",
+  "scripts": {
+    "appium": "appium --log-level warn",
+    "test": "node --test --test-concurrency=1 --test-timeout=180000 specs/"
+  },
+  "devDependencies": {
+    "appium": "^2.19.0",
+    "webdriverio": "^9.0.0"
+  }
+}

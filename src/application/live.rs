@@ -7,6 +7,7 @@ use crate::domain::{AgentEvent, SessionId};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionPrompt {
     pub request_id: String,
+    pub tool: String,
     pub summary: String,
     pub input: String,
     /// "Allow from now on" options; `[]` when there are none.
@@ -65,6 +66,7 @@ impl LiveState {
             }
             AgentEvent::PermissionAsked {
                 request_id,
+                tool,
                 summary,
                 input,
                 suggestions,
@@ -72,6 +74,7 @@ impl LiveState {
             } => {
                 self.permission = Some(PermissionPrompt {
                     request_id: request_id.clone(),
+                    tool: tool.clone(),
                     summary: summary.clone(),
                     input: input.clone(),
                     suggestions: suggestions.clone(),

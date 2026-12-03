@@ -80,3 +80,80 @@ fn a_new_untracked_file_is_all_green() {
     assert_eq!(f.lines[1].new_no, Some(2));
     assert!(f.lines.iter().all(|l| l.kind == LineKind::Added));
 }
+
+// ---- a change Claude is asking permission for ----
+
+use flowba::application::changes::proposed_change;
+
+fn nothing(_: &str) -> Option<String> {
+    None
+}
+
+#[test]
+fn an_edit_shows_what_it_would_remove_and_add_at_its_real_line() {
+    let file = "uno\ndos\ntres\ncuatro\nfn a() {\n    old();\n}\n";
+    let input = r#"{"file_path":"src/a.rs","old_string":"fn a() {\n    old();\n}","new_string":"fn a() {\n    new();\n}"}"#;
+    let c = proposed_change("Edit", input, &|_| Some(file.to_string())).unwrap();
+    assert_eq!(c.path, "src/a.rs");
+    assert_eq!(c.kind, ChangeKind::Modified);
+    assert_eq!((c.added, c.removed), (1, 1));
+    let kinds: Vec<LineKind> = c.lines.iter().map(|l| l.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            LineKind::Context,
+            LineKind::Removed,
+            LineKind::Added,
+            LineKind::Context
+        ]
+    );
+    // the fragment starts at line 5 of the file
+    assert_eq!(c.lines[0].old_no, Some(5));
+    assert_eq!(c.lines[1].old_no, Some(6));
+    assert_eq!(c.lines[2].new_no, Some(6));
+}
+
+#[test]
+fn writing_over_a_file_shows_only_what_differs_and_a_new_file_is_all_green() {
+    let input = r#"{"file_path":"a.txt","content":"x\nz\n"}"#;
+    let over = proposed_change("Write", input, &|_| Some("x\ny\n".into())).unwrap();
+    assert_eq!((over.added, over.removed), (1, 1));
+    assert_eq!(over.kind, ChangeKind::Modified);
+
+    let fresh = proposed_change("Write", input, &nothing).unwrap();
+    assert_eq!(fresh.kind, ChangeKind::Added);
+    assert_eq!((fresh.added, fresh.removed), (2, 0));
+}
+
+#[test]
+fn a_long_untouched_stretch_is_folded() {
+    let old: String = (1..=40).map(|i| format!("l{i}\n")).collect();
+    let new = old.replace("l20\n", "cambiado\n");
+    let input = serde_json_input(&new);
+    let c = proposed_change("Write", &input, &|_| Some(old.clone())).unwrap();
+    // 3 lines of context each side, the change and two folds, not all 40
+    assert!(c.lines.len() <= 10, "{}", c.lines.len());
+    assert_eq!((c.added, c.removed), (1, 1));
+}
+
+fn serde_json_input(content: &str) -> String {
+    format!(
+        r#"{{"file_path":"f.txt","content":{}}}"#,
+        serde_json::to_string(content).unwrap()
+    )
+}
+
+#[test]
+fn several_edits_are_separated_and_other_tools_have_no_diff() {
+    let input = r#"{"file_path":"m.rs","edits":[
+        {"old_string":"a","new_string":"b"},
+        {"old_string":"c","new_string":"d"}]}"#;
+    let c = proposed_change("MultiEdit", input, &nothing).unwrap();
+    assert_eq!((c.added, c.removed), (2, 2));
+    assert_eq!(
+        c.lines.iter().filter(|l| l.kind == LineKind::Hunk).count(),
+        1
+    );
+    assert!(proposed_change("Bash", r#"{"command":"ls"}"#, &nothing).is_none());
+    assert!(proposed_change("Edit", "no json", &nothing).is_none());
+}

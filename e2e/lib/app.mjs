@@ -1,0 +1,81 @@
+// Helpers to drive the real Flowba like a person would: find things by the
+// name a screen reader would read, click them, type, read the screen.
+import { remote } from "webdriverio";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+export const OUT = new URL("../out/", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+mkdirSync(OUT, { recursive: true });
+
+export async function launch() {
+  const app = process.env.FLOWBA_EXE;
+  if (!app) throw new Error("FLOWBA_EXE must point to flowba.exe");
+  const driver = await remote({
+    hostname: "127.0.0.1",
+    port: 4723,
+    logLevel: "error",
+    capabilities: {
+      platformName: "Windows",
+      "appium:automationName": "NovaWindows",
+      "appium:app": app,
+    },
+  });
+  return new Flowba(driver);
+}
+
+export class Flowba {
+  constructor(driver) {
+    this.driver = driver;
+    this.shots = 0;
+  }
+
+  /** Anything on screen whose accessible name is exactly `name`. */
+  byName(name) {
+    return this.driver.$(`//*[@Name="${name}"]`);
+  }
+
+  /** Anything whose accessible name contains `part`. */
+  byPart(part) {
+    return this.driver.$(`//*[contains(@Name,"${part}")]`);
+  }
+
+  async waitFor(name, timeout = 20000) {
+    const el = this.byName(name);
+    await el.waitForExist({ timeout, timeoutMsg: `"${name}" never appeared` });
+    return el;
+  }
+
+  async waitForPart(part, timeout = 20000) {
+    const el = this.byPart(part);
+    await el.waitForExist({ timeout, timeoutMsg: `nothing containing "${part}" appeared` });
+    return el;
+  }
+
+  async gone(name, timeout = 10000) {
+    await this.byName(name).waitForExist({ timeout, reverse: true, timeoutMsg: `"${name}" is still there` });
+  }
+
+  async click(name) {
+    const el = await this.waitFor(name);
+    await el.click();
+  }
+
+  /** Types into the message box and sends. */
+  async say(text) {
+    const box = await this.waitFor("Mensaje");
+    await box.click();
+    await box.setValue(text);
+    await this.click("Enviar");
+  }
+
+  async shot(label) {
+    this.shots += 1;
+    const file = join(OUT, `${String(this.shots).padStart(2, "0")}-${label}.png`);
+    await this.driver.saveScreenshot(file);
+    return file;
+  }
+
+  async close() {
+    await this.driver.deleteSession();
+  }
+}

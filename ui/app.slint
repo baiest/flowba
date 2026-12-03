@@ -331,6 +331,9 @@ component SectionLabel inherits Text {
 
 component PrimaryButton inherits Rectangle {
     in property <string> text;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
     // Destructive action: red instead of green.
     in property <bool> danger;
     callback clicked();
@@ -362,6 +365,9 @@ component PrimaryButton inherits Rectangle {
 component GhostButton inherits Rectangle {
     in property <string> text;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
     border-radius: 6px;
     border-width: 1px;
     border-color: Theme.outline-variant;
@@ -392,6 +398,9 @@ component Chip inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
     border-radius: 6px;
     border-width: 1px;
     background: active ? Theme.container-high : touch.has-hover ? Theme.container : Theme.surface-low;
@@ -549,6 +558,10 @@ component SidebarEntry inherits Rectangle {
     in property <SidebarRow> entry;
     in property <bool> selected;
     callback clicked();
+    accessible-role: button;
+    accessible-label: entry.title;
+    accessible-description: entry.label;
+    accessible-action-default => { root.clicked(); }
 
     border-radius: 8px;
     background: selected ? Theme.container-high
@@ -635,6 +648,8 @@ component Composer inherits Rectangle {
         Rectangle {
             horizontal-stretch: 1;
             input := TextInput {
+                accessible-role: text-input;
+                accessible-label: "Mensaje";
                 width: parent.width;
                 height: parent.height;
                 color: Theme.on-surface;
@@ -1214,6 +1229,52 @@ component Hint inherits Text {
     wrap: word-wrap;
 }
 
+// One line of a diff: gutter with both numbers, a sign, the code.
+component DiffLineView inherits Rectangle {
+    in property <DiffRow> l;
+    height: 21px;
+    background: l.kind == "add" ? Theme.primary.transparentize(0.88)
+        : l.kind == "del" ? Theme.error.transparentize(0.88)
+        : l.kind == "hunk" ? Theme.secondary.transparentize(0.92)
+        : transparent;
+    HorizontalLayout {
+        // Gutter: the two line numbers, a shade darker than the code.
+        Rectangle {
+            width: 96px;
+            background: l.kind == "add" ? Theme.primary.transparentize(0.8)
+                : l.kind == "del" ? Theme.error.transparentize(0.8)
+                : Theme.surface-low;
+            HorizontalLayout {
+                padding-right: 8px;
+                spacing: 6px;
+                Text { width: 38px; text: l.old-no; color: Theme.outline; font-family: Theme.mono; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; }
+                Text { width: 38px; text: l.new-no; color: Theme.outline; font-family: Theme.mono; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; }
+            }
+        }
+        Text {
+            width: 22px;
+            vertical-alignment: center;
+            text: l.kind == "add" ? "+" : l.kind == "del" ? "−" : "";
+            color: l.kind == "add" ? Theme.primary : Theme.error;
+            font-family: Theme.mono;
+            font-size: 12px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: l.text;
+            color: l.kind == "hunk" ? Theme.secondary : Theme.on-surface;
+            font-family: Theme.mono;
+            font-size: 12px;
+            font-weight: l.kind == "hunk" ? 600 : 400;
+            vertical-alignment: center;
+            overflow: clip;
+        }
+    }
+
+}
+
 // The changes of a session's folder, kept current while open: files on the
 // left, the selected one's diff on the right, additions green and removals red.
 component ChangesView inherits VerticalLayout {
@@ -1338,48 +1399,7 @@ component ChangesView inherits VerticalLayout {
                 }
                 ListView {
                     content-width: max(self.visible-width, root.diff-width);
-                    for l in root.lines: Rectangle {
-                        height: 21px;
-                        background: l.kind == "add" ? Theme.primary.transparentize(0.88)
-                            : l.kind == "del" ? Theme.error.transparentize(0.88)
-                            : l.kind == "hunk" ? Theme.secondary.transparentize(0.92)
-                            : transparent;
-                        HorizontalLayout {
-                            // Gutter: the two line numbers, a shade darker than the code.
-                            Rectangle {
-                                width: 96px;
-                                background: l.kind == "add" ? Theme.primary.transparentize(0.8)
-                                    : l.kind == "del" ? Theme.error.transparentize(0.8)
-                                    : Theme.surface-low;
-                                HorizontalLayout {
-                                    padding-right: 8px;
-                                    spacing: 6px;
-                                    Text { width: 38px; text: l.old-no; color: Theme.outline; font-family: Theme.mono; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; }
-                                    Text { width: 38px; text: l.new-no; color: Theme.outline; font-family: Theme.mono; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; }
-                                }
-                            }
-                            Text {
-                                width: 22px;
-                                vertical-alignment: center;
-                                text: l.kind == "add" ? "+" : l.kind == "del" ? "−" : "";
-                                color: l.kind == "add" ? Theme.primary : Theme.error;
-                                font-family: Theme.mono;
-                                font-size: 12px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                            }
-                            Text {
-                                horizontal-stretch: 1;
-                                text: l.text;
-                                color: l.kind == "hunk" ? Theme.secondary : Theme.on-surface;
-                                font-family: Theme.mono;
-                                font-size: 12px;
-                                font-weight: l.kind == "hunk" ? 600 : 400;
-                                vertical-alignment: center;
-                                overflow: clip;
-                            }
-                        }
-                    }
+                    for l in root.lines: DiffLineView { l: l; }
                 }
             }
         }
@@ -1793,6 +1813,11 @@ export component AppWindow inherits Window {
     in property <[ChangeFile]> change-files;
     in property <[DiffRow]> change-lines;
     in property <string> change-note;
+    in property <[DiffRow]> perm-lines;
+    in property <string> perm-file;
+    in property <int> perm-added;
+    in property <int> perm-removed;
+    in property <length> perm-width;
     in property <int> changes-added;
     in property <length> change-width;
     in property <int> changes-removed;
@@ -2119,7 +2144,7 @@ export component AppWindow inherits Window {
                     Chip { label: "Errores"; active: root.filter == "error"; clicked => { root.set-filter("error"); } }
                 }
             }
-            if root.selected-session != "": HorizontalLayout {
+            if root.selected-session != "" && !root.draft: HorizontalLayout {
                 spacing: 8px;
                 if root.selected-session != "" && !root.draft && !root.live: VerticalLayout {
                     alignment: center;
@@ -2437,32 +2462,57 @@ export component AppWindow inherits Window {
                 border-radius: 10px;
                 border-width: 1px;
                 border-color: Theme.tertiary;
-                HorizontalLayout {
+                VerticalLayout {
                     padding: 12px;
                     spacing: 10px;
-                    VerticalLayout {
-                        alignment: center;
-                        ActivityBadge { kind: "waiting"; size: 28px; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            ActivityBadge { kind: "waiting"; size: 28px; }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Claude quiere: " + root.live-permission;
+                            color: Theme.on-surface;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            PrimaryButton { text: "Permitir"; clicked => { root.answer-permission("allow"); } }
+                        }
+                        if root.live-can-always: VerticalLayout {
+                            alignment: center;
+                            GhostButton { text: "Siempre en esta sesión"; clicked => { root.answer-permission("always"); } }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            GhostButton { text: "Negar"; clicked => { root.answer-permission("deny"); } }
+                        }
                     }
-                    Text {
-                        horizontal-stretch: 1;
-                        text: "Claude quiere: " + root.live-permission;
-                        color: Theme.on-surface;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                        vertical-alignment: center;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        PrimaryButton { text: "Permitir"; clicked => { root.answer-permission("allow"); } }
-                    }
-                    if root.live-can-always: VerticalLayout {
-                        alignment: center;
-                        GhostButton { text: "Siempre en esta sesión"; clicked => { root.answer-permission("always"); } }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        GhostButton { text: "Negar"; clicked => { root.answer-permission("deny"); } }
+                    // The change it asks to make, before you say yes.
+                    if root.perm-lines.length > 0: VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: root.perm-file; color: Theme.on-surface-variant; font-family: Theme.mono; font-size: 11px; overflow: elide; horizontal-stretch: 1; }
+                            Text { text: "+" + root.perm-added; color: Theme.primary; font-family: Theme.mono; font-size: 11px; font-weight: 600; }
+                            Text { text: "−" + root.perm-removed; color: Theme.error; font-family: Theme.mono; font-size: 11px; font-weight: 600; }
+                        }
+                        Rectangle {
+                            height: min(230px, root.perm-lines.length * 21px);
+                            background: Theme.container-lowest;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.outline-variant;
+                            clip: true;
+                            ListView {
+                                content-width: max(self.visible-width, root.perm-width);
+                                for l in root.perm-lines: DiffLineView { l: l; }
+                            }
+                        }
                     }
                 }
             }
