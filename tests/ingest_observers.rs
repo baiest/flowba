@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use flowba::application::ingest::{IngestError, IngestHookEvent, IngestOutcome};
 use flowba::application::observer::{EventBus, EventObserver};
-use flowba::application::observers::{AttentionDetector, SessionTracker};
+use flowba::application::observers::{AttentionDetector, BlockDetector, SessionTracker};
 use flowba::application::ports::{AttentionStore, Clock, EventStore, SessionStore, StoreError};
 use flowba::domain::{AttentionKind, Event, EventId, SessionId, SessionStatus};
 use flowba::infrastructure::memory::{
@@ -174,6 +174,10 @@ impl Harness {
         let mut bus = EventBus::new();
         bus.subscribe(Arc::new(SessionTracker::new(sessions.clone())));
         bus.subscribe(Arc::new(AttentionDetector::new(attention.clone())));
+        bus.subscribe(Arc::new(BlockDetector::new(
+            events.clone(),
+            attention.clone(),
+        )));
         let ingest = IngestHookEvent::new(events, clock.clone(), bus);
         Self {
             clock,
@@ -305,6 +309,80 @@ fn ending_a_session_clears_its_pending_items_only() {
     let pending = h.attention.pending().unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].session_id.as_str(), "s2");
+}
+
+// ---------- Blocked: Claude ended its turn right after a failure ----------
+
+#[test]
+fn turn_ending_after_a_failure_is_a_block() {
+    let h = Harness::memory();
+    h.feed(&common::prompt("s1", "corre los tests"));
+    h.feed(&common::pre_bash("s1", "t1", "cargo test"));
+    h.feed(&common::bash_failure(
+        "s1",
+        "t1",
+        "cargo test",
+        "exit code 101",
+    ));
+    h.feed(&common::stop("s1"));
+
+    assert_eq!(h.pending_kinds(), [AttentionKind::Blocked]);
+    let item = &h.attention.pending().unwrap()[0];
+    assert!(item.message.contains("cargo test"), "{}", item.message);
+    assert!(item.message.contains("exit code 101"), "{}", item.message);
+
+    // a second Stop does not duplicate it; a new prompt resolves it
+    h.feed(&common::stop("s1"));
+    assert_eq!(h.pending_kinds(), [AttentionKind::Blocked]);
+    h.feed(&common::prompt("s1", "arréglalo"));
+    assert!(h.pending_kinds().is_empty());
+}
+
+#[test]
+fn recovering_from_a_failure_is_not_a_block() {
+    let h = Harness::memory();
+    h.feed(&common::prompt("s1", "corre los tests"));
+    h.feed(&common::bash_failure("s1", "t1", "cargo test", "exit 101"));
+    h.feed(&common::pre_bash("s1", "t2", "cargo test"));
+    h.feed(&common::post_bash("s1", "t2", "cargo test", "ok"));
+    h.feed(&common::stop("s1"));
+    assert!(h.pending_kinds().is_empty());
+}
+
+#[test]
+fn a_failure_in_an_earlier_turn_does_not_block_a_later_one() {
+    let h = Harness::memory();
+    h.feed(&common::prompt("s1", "uno"));
+    h.feed(&common::bash_failure("s1", "t1", "x", "boom"));
+    h.feed(&common::prompt("s1", "dos"));
+    h.feed(&common::stop("s1"));
+    assert!(h.pending_kinds().is_empty());
+}
+
+#[test]
+fn user_interrupt_is_not_a_block() {
+    let h = Harness::memory();
+    h.feed(&common::prompt("s1", "corre"));
+    h.feed(&common::bash_interrupted("s1", "t1", "sleep 100"));
+    assert_eq!(
+        h.status("s1"),
+        SessionStatus::Waiting,
+        "Esc hands control back to the user; it is not an error"
+    );
+    h.feed(&common::stop("s1"));
+    assert!(h.pending_kinds().is_empty());
+}
+
+#[test]
+fn blocks_are_per_session() {
+    let h = Harness::memory();
+    h.feed(&common::bash_failure("s1", "t1", "x", "boom"));
+    h.feed(&common::stop("s2"));
+    assert!(h.pending_kinds().is_empty());
+    h.feed(&common::stop("s1"));
+    let pending = h.attention.pending().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].session_id.as_str(), "s1");
 }
 
 #[test]

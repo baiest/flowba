@@ -25,6 +25,42 @@ fn pre_tool_use_bash_becomes_observed_tool_start() {
 }
 
 #[test]
+fn a_leading_byte_order_mark_is_tolerated() {
+    let raw = format!("\u{feff}{}", stop("s1"));
+    let e = normalize(&raw, NOW).unwrap();
+    assert_eq!(e.kind, EventKind::TurnStopped);
+}
+
+#[test]
+fn mcp_tools_get_a_readable_name() {
+    let e = normalize(
+        &pre_mcp("s1", "t1", "mcp__codebase-memory__search_graph"),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(e.summary, "MCP codebase-memory · search graph");
+    assert_eq!(
+        e.tool_name.as_deref(),
+        Some("mcp__codebase-memory__search_graph"),
+        "raw tool name is kept"
+    );
+    // not an MCP name: left alone
+    let e = normalize(&pre_mcp("s1", "t2", "mcp_odd"), NOW).unwrap();
+    assert_eq!(e.summary, "mcp_odd");
+}
+
+#[test]
+fn user_interrupt_is_not_reported_as_a_failure() {
+    let e = normalize(&bash_interrupted("s1", "t1", "cargo test"), NOW).unwrap();
+    assert_eq!(e.kind, EventKind::ToolFailed);
+    assert_eq!(e.subtype.as_deref(), Some("interrupt"));
+    assert!(e.summary.starts_with("Interrumpido · "), "{}", e.summary);
+
+    let e = normalize(&bash_failure("s1", "t2", "cargo test", "exit 1"), NOW).unwrap();
+    assert_eq!(e.subtype, None);
+}
+
+#[test]
 fn edit_reports_affected_file() {
     let e = normalize(&pre_edit("s1", "toolu_2", "src/main.rs"), NOW).unwrap();
     assert_eq!(e.files, vec!["src/main.rs".to_string()]);

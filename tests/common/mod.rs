@@ -73,6 +73,31 @@ pub fn bash_failure(session: &str, tool_use_id: &str, command: &str, error: &str
     )
 }
 
+/// The user pressed Esc while the tool ran.
+pub fn bash_interrupted(session: &str, tool_use_id: &str, command: &str) -> String {
+    with(
+        base(session, "PostToolUseFailure"),
+        json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": command },
+            "tool_use_id": tool_use_id,
+            "error": "Interrupted by user",
+            "is_interrupt": true,
+        }),
+    )
+}
+
+pub fn pre_mcp(session: &str, tool_use_id: &str, tool: &str) -> String {
+    with(
+        base(session, "PreToolUse"),
+        json!({
+            "tool_name": tool,
+            "tool_input": { "query": "x" },
+            "tool_use_id": tool_use_id,
+        }),
+    )
+}
+
 pub fn pre_edit(session: &str, tool_use_id: &str, file: &str) -> String {
     with(
         base(session, "PreToolUse"),

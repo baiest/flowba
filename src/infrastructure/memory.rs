@@ -67,6 +67,19 @@ impl EventStore for InMemoryEventStore {
             .cloned()
             .collect())
     }
+
+    fn recent_in_session(&self, session: &SessionId, limit: usize) -> StoreResult<Vec<Event>> {
+        let mut tail: Vec<Event> = lock(&self.inner)?
+            .events
+            .iter()
+            .rev()
+            .filter(|e| &e.data.session_id == session)
+            .take(limit)
+            .cloned()
+            .collect();
+        tail.reverse();
+        Ok(tail)
+    }
 }
 
 #[derive(Default)]

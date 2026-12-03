@@ -227,6 +227,17 @@ impl EventStore for SqliteStore {
         let rows = stmt.query_map(params![session.as_str()], event_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+
+    fn recent_in_session(&self, session: &SessionId, limit: usize) -> StoreResult<Vec<Event>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT * FROM (SELECT {EVENT_COLUMNS} FROM events WHERE session_id = ?1 \
+             ORDER BY id DESC LIMIT ?2) ORDER BY id"
+        ))?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(params![session.as_str(), limit], event_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 fn session_from_row(row: &Row<'_>) -> rusqlite::Result<Session> {

@@ -76,6 +76,21 @@ fn event_store_contract(store: Arc<dyn EventStore>) {
     assert_eq!(s1.len(), 2);
     assert!(s1.iter().all(|e| e.data.session_id.as_str() == "s1"));
 
+    // recent_in_session: newest `limit` of one session, oldest first
+    let last = store.recent_in_session(&sid("s1"), 1).unwrap();
+    assert_eq!(last.iter().map(|e| e.id).collect::<Vec<_>>(), vec![b.id]);
+    let both = store.recent_in_session(&sid("s1"), 10).unwrap();
+    assert_eq!(
+        both.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![a.id, b.id]
+    );
+    assert!(
+        store
+            .recent_in_session(&sid("nope"), 10)
+            .unwrap()
+            .is_empty()
+    );
+
     // every field survives the round trip
     assert_eq!(all[0].data, a.data);
     assert_eq!(all[2].data.files, vec!["src/lib.rs".to_string()]);

@@ -119,8 +119,22 @@ pub fn timeline_rows(
         .collect()
 }
 
+/// Unattended items per session.
+pub fn pending_by_session(items: &[AttentionItem]) -> HashMap<SessionId, i32> {
+    let mut counts = HashMap::new();
+    for a in items {
+        *counts.entry(a.session_id.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+
 /// Project headers, each followed by its sessions (most recent first).
-pub fn sidebar_rows(sessions: &[Session], timeline: &Timeline, now: Millis) -> Vec<SidebarRow> {
+pub fn sidebar_rows(
+    sessions: &[Session],
+    timeline: &Timeline,
+    pending: &HashMap<SessionId, i32>,
+    now: Millis,
+) -> Vec<SidebarRow> {
     let mut latest: HashMap<&SessionId, &str> = HashMap::new();
     for e in timeline.newest_first() {
         latest.entry(&e.session_id).or_insert(&e.description);
@@ -142,6 +156,7 @@ pub fn sidebar_rows(sessions: &[Session], timeline: &Timeline, now: Millis) -> V
                 ago: relative_time_es(now, s.last_event_at).into(),
                 status: s.status.as_str().into(),
                 session_id: s.id.as_str().into(),
+                pending: pending.get(&s.id).copied().unwrap_or(0),
             });
         }
     }
@@ -188,6 +203,7 @@ pub fn attention_rows(
         .filter_map(|a| {
             Some(AttentionRow {
                 id: i32::try_from(a.id.0).ok()?,
+                session_id: a.session_id.as_str().into(),
                 session_label: label_of(labels, timeline, &a.session_id).into(),
                 time: clock_hms(a.created_at, utc_offset_secs).into(),
                 kind: attention_label(a.kind).into(),
@@ -366,7 +382,8 @@ mod tests {
     #[test]
     fn sidebar_groups_sessions_under_project_headers() {
         let t = sample_timeline();
-        let rows = sidebar_rows(&sessions(), &t, T0 + 120_000);
+        let pending: HashMap<SessionId, i32> = [(SessionId::new("s-web").unwrap(), 2)].into();
+        let rows = sidebar_rows(&sessions(), &t, &pending, T0 + 120_000);
         let shape: Vec<(bool, &str)> = rows
             .iter()
             .map(|r| (r.is_header, r.label.as_str()))
@@ -382,6 +399,8 @@ mod tests {
         );
         assert_eq!(rows[1].ago, "hace 1 min");
         assert_eq!(rows[1].status, "error");
+        assert_eq!(rows[1].pending, 2);
+        assert_eq!(rows[3].pending, 0);
         assert_eq!(rows[3].detail, "evento 3", "latest activity of the session");
     }
 
@@ -404,7 +423,16 @@ mod tests {
         let rows = attention_rows(&items, &labels, &t, 0);
         assert_eq!(rows[0].id, 7);
         assert_eq!(rows[0].kind, "permiso");
+        assert_eq!(rows[0].session_id, "s-web");
         assert_eq!(rows[0].session_label, "web · sesión s-web");
+
+        let mut two = items.to_vec();
+        two.push(AttentionItem {
+            id: AttentionId(8),
+            ..items[0].clone()
+        });
+        let counts = pending_by_session(&two);
+        assert_eq!(counts[&SessionId::new("s-web").unwrap()], 2);
     }
 
     fn keys(model: &VecModel<TimelineRow>) -> Vec<String> {

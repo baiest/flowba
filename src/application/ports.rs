@@ -48,6 +48,8 @@ pub trait EventStore: Send + Sync {
     fn recent(&self, limit: usize) -> StoreResult<Vec<Event>>;
     /// All events of one session, oldest first.
     fn by_session(&self, session: &SessionId) -> StoreResult<Vec<Event>>;
+    /// The newest `limit` events of one session, oldest first.
+    fn recent_in_session(&self, session: &SessionId, limit: usize) -> StoreResult<Vec<Event>>;
 }
 
 pub trait SessionStore: Send + Sync {

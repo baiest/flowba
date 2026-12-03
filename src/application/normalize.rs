@@ -35,6 +35,8 @@ impl fmt::Display for NormalizeError {
 impl std::error::Error for NormalizeError {}
 
 pub fn normalize(raw: &str, now: Millis) -> Result<NewEvent, NormalizeError> {
+    // Some Windows shells prepend a UTF-8 BOM when piping text.
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let value: Value =
         serde_json::from_str(raw).map_err(|e| NormalizeError::InvalidJson(e.to_string()))?;
     let obj = value.as_object().ok_or(NormalizeError::NotAnObject)?;
@@ -89,12 +91,20 @@ pub fn normalize(raw: &str, now: Millis) -> Result<NewEvent, NormalizeError> {
             describe_tool(tool, input),
             obj.get("tool_response").and_then(tool_result),
         ),
-        "PostToolUseFailure" => (
-            EventKind::ToolFailed,
-            None,
-            format!("Falló · {}", describe_tool(tool, input)),
-            owned(obj, "error").map(|e| truncate(&e, RESULT_MAX_CHARS)),
-        ),
+        "PostToolUseFailure" => {
+            let interrupted = obj.get("is_interrupt").and_then(Value::as_bool) == Some(true);
+            let (subtype, verb) = if interrupted {
+                (Some("interrupt".to_string()), "Interrumpido")
+            } else {
+                (None, "Falló")
+            };
+            (
+                EventKind::ToolFailed,
+                subtype,
+                format!("{verb} · {}", describe_tool(tool, input)),
+                owned(obj, "error").map(|e| truncate(&e, RESULT_MAX_CHARS)),
+            )
+        }
         "PermissionRequest" => (
             EventKind::PermissionRequested,
             None,
@@ -245,9 +255,18 @@ fn describe_tool(tool: &str, input: Option<&Value>) -> String {
                 .unwrap_or_default();
             format!("Plan: {}", todos.join(" · "))
         }
-        other => other.to_string(),
+        other => mcp_label(other).unwrap_or_else(|| other.to_string()),
     };
     truncate(line.trim_end_matches([' ', ':']), SUMMARY_MAX_CHARS)
+}
+
+/// `mcp__server__some_tool` → `MCP server · some tool`.
+fn mcp_label(tool: &str) -> Option<String> {
+    let (server, name) = tool.strip_prefix("mcp__")?.split_once("__")?;
+    if server.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(format!("MCP {server} · {}", name.replace('_', " ")))
 }
 
 fn affected_files(input: Option<&Value>) -> Vec<String> {

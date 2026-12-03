@@ -13,6 +13,8 @@ export struct SidebarRow {
     ago: string,
     status: string,
     session-id: string,
+    // Unattended inbox items of this session.
+    pending: int,
 }
 
 // origin: "observed" (seen via hooks) | "declared" (stated by Claude)
@@ -34,8 +36,10 @@ export struct TimelineRow {
     expanded: bool,
 }
 
+// kind: "permiso" | "entrada" | "bloqueo"
 export struct AttentionRow {
     id: int,
+    session-id: string,
     session-label: string,
     time: string,
     kind: string,
@@ -346,11 +350,20 @@ component SidebarEntry inherits Rectangle {
                     horizontal-stretch: 1;
                     animate color { duration: Theme.fast; }
                 }
+                if entry.pending > 0: VerticalLayout {
+                    alignment: center;
+                    Pill {
+                        label: entry.pending;
+                        tone: Theme.tertiary;
+                        tinted: true;
+                    }
+                }
                 Text {
                     text: entry.ago;
                     color: Theme.outline;
                     font-family: Theme.mono;
                     font-size: 11px;
+                    vertical-alignment: center;
                 }
             }
             HorizontalLayout {
@@ -561,7 +574,10 @@ component EventCard inherits Rectangle {
 
 component AttentionCard inherits Rectangle {
     in property <AttentionRow> item;
+    in property <bool> selected;
     callback resolve();
+    // Show this item's session in the timeline.
+    callback open();
 
     property <float> appear: 0;
     property <bool> leaving: false;
@@ -580,10 +596,18 @@ component AttentionCard inherits Rectangle {
         }
     }
 
-    background: Theme.container;
+    background: card-touch.has-hover ? Theme.container-high : Theme.container;
+    animate background { duration: Theme.fast; }
     border-radius: 10px;
     border-width: 1px;
-    border-color: Theme.outline-variant;
+    border-color: selected ? Tone.attention(item.kind).transparentize(0.4) : Theme.outline-variant;
+    animate border-color { duration: Theme.medium; }
+
+    // Under the content: the button keeps its own clicks.
+    card-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
 
     VerticalLayout {
         padding: 12px;
@@ -628,7 +652,9 @@ component AttentionCard inherits Rectangle {
 // ---------- Main window ----------
 
 export component AppWindow inherits Window {
-    title: "Flowba";
+    // The pending count shows on the taskbar too.
+    title: root.attention.length == 0 ? "Flowba"
+        : "Flowba · " + root.attention.length + (root.attention.length == 1 ? " pendiente" : " pendientes");
     icon: @image-url("../assets/flowba-icon.svg");
     preferred-width: 1360px;
     preferred-height: 780px;
@@ -855,7 +881,9 @@ export component AppWindow inherits Window {
                         spacing: 12px;
                         for item in root.attention: AttentionCard {
                             item: item;
+                            selected: item.session-id == root.selected-session;
                             resolve => { root.resolve-attention(item.id); }
+                            open => { root.select-session(item.session-id); }
                         }
                     }
                 }

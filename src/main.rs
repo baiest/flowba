@@ -6,7 +6,7 @@
 
 mod gui;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -18,13 +18,15 @@ use flowba::application::observers::TimelineFeed;
 use flowba::application::poller::StorePoller;
 use flowba::application::ports::{AttentionStore, Clock, EventStore, SessionStore};
 use flowba::application::timeline::Timeline;
-use flowba::domain::{AttentionId, SessionId};
+use flowba::domain::{AttentionId, AttentionItem, SessionId};
 use flowba::infrastructure::clock::SystemClock;
 use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
 };
 use flowba::infrastructure::paths::{db_path, system_env};
 use flowba::infrastructure::sqlite::SqliteStore;
+use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::winit::window::UserAttentionType;
 use slint::{Model, ModelRc, Timer, TimerMode, VecModel};
 
 use gui::Filter;
@@ -84,6 +86,8 @@ struct Screen {
     expanded: RefCell<HashSet<String>>,
     labels: RefCell<HashMap<SessionId, String>>,
     note: RefCell<String>,
+    /// Highest attention id seen; `None` until the first refresh.
+    newest_attention: Cell<Option<i64>>,
 }
 
 impl Screen {
@@ -122,7 +126,21 @@ impl Screen {
             app.set_timeline_title(gui::timeline_title(&labels, &selected).into());
         }
 
-        gui::sync_in_place(&self.sidebar, gui::sidebar_rows(&sessions, &timeline, now));
+        let pending = self.attention.pending().unwrap_or_else(|e| {
+            problems.push(e.message().to_string());
+            Vec::new()
+        });
+        gui::sync_attention(
+            &self.inbox,
+            gui::attention_rows(&pending, &labels, &timeline, offset),
+        );
+        self.notify_new_attention(&app, &pending);
+
+        let per_session = gui::pending_by_session(&pending);
+        gui::sync_in_place(
+            &self.sidebar,
+            gui::sidebar_rows(&sessions, &timeline, &per_session, now),
+        );
         let counts = gui::status_counts(&sessions);
         app.set_total_sessions(i32::try_from(sessions.len()).unwrap_or(i32::MAX));
         app.set_count_active(counts.active);
@@ -130,20 +148,27 @@ impl Screen {
         app.set_count_error(counts.error);
         app.set_count_done(counts.done);
 
-        match self.attention.pending() {
-            Ok(items) => gui::sync_attention(
-                &self.inbox,
-                gui::attention_rows(&items, &labels, &timeline, offset),
-            ),
-            Err(e) => problems.push(e.message().to_string()),
-        }
-
         let note = match problems.first() {
             Some(p) => format!("error: {p}"),
             None => self.note.borrow().clone(),
         };
         app.set_data_note(note.into());
         *self.labels.borrow_mut() = labels;
+    }
+
+    /// Flashes the taskbar button when an item arrives while Flowba is in
+    /// the background. Items already pending at startup don't flash.
+    fn notify_new_attention(&self, app: &AppWindow, pending: &[AttentionItem]) {
+        let newest = pending.iter().map(|a| a.id.0).max();
+        let previous = self.newest_attention.replace(Some(newest.unwrap_or(0)));
+        let arrived = matches!((previous, newest), (Some(before), Some(now)) if now > before);
+        if arrived {
+            app.window().with_winit_window(|w| {
+                if !w.has_focus() {
+                    w.request_user_attention(Some(UserAttentionType::Informational));
+                }
+            });
+        }
     }
 }
 
@@ -177,6 +202,7 @@ fn main() -> Result<(), slint::PlatformError> {
         expanded: RefCell::default(),
         labels: RefCell::default(),
         note: RefCell::new(note),
+        newest_attention: Cell::default(),
     });
 
     app.set_timeline(ModelRc::from(screen.rows.clone()));
