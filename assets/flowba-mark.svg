@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="16 16 96 96" fill="none">
+  <!-- Flowba mark (no background) for small in-app use, e.g. the sidebar logo. -->
+  <polygon points="64,22 100,43 100,85 64,106 28,85 28,43" stroke="#bccbb9" stroke-opacity="0.45" stroke-width="4" stroke-linejoin="round"/>
+  <polygon points="64,41 84,52.5 84,75.5 64,87 44,75.5 44,52.5" stroke="#bccbb9" stroke-opacity="0.45" stroke-width="3.5" stroke-linejoin="round"/>
+  <g stroke="#bccbb9" stroke-opacity="0.32" stroke-width="3.5">
+    <line x1="64" y1="64" x2="64" y2="22"/>
+    <line x1="64" y1="64" x2="100" y2="43"/>
+    <line x1="64" y1="64" x2="100" y2="85"/>
+    <line x1="64" y1="64" x2="64" y2="106"/>
+    <line x1="64" y1="64" x2="28" y2="85"/>
+    <line x1="64" y1="64" x2="28" y2="43"/>
+  </g>
+  <circle cx="64" cy="22" r="7.5" fill="#4be277"/>
+  <circle cx="100" cy="43" r="7.5" fill="#ffba61"/>
+  <circle cx="28" cy="85" r="7.5" fill="#4be277"/>
+  <circle cx="84" cy="75.5" r="6" fill="#ddb7ff"/>
+  <circle cx="64" cy="64" r="11" fill="#1a1c1f" stroke="#4be277" stroke-width="4.5"/>
+  <circle cx="64" cy="64" r="4" fill="#4be277"/>
+</svg>

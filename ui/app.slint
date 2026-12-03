@@ -627,6 +627,7 @@ component AttentionCard inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Flowba";
+    icon: @image-url("../assets/flowba-icon.svg");
     preferred-width: 1360px;
     preferred-height: 780px;
     min-width: 1024px;
@@ -666,13 +667,10 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             alignment: start;
-                            Text {
-                                text: ">_";
-                                color: Theme.primary;
-                                font-family: Theme.mono;
-                                font-size: 15px;
-                                font-weight: 700;
-                                vertical-alignment: center;
+                            Image {
+                                source: @image-url("../assets/flowba-mark.svg");
+                                width: 24px;
+                                height: 24px;
                             }
                             Text {
                                 text: "Flowba";

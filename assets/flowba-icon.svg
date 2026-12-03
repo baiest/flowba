@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <!-- Flowba app icon: "Hex web" (Stitch concept 4). Agents are nodes on a
+       hexagonal web whose threads converge on a central hub. -->
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="50%" r="38%">
+      <stop offset="0%" stop-color="#4be277" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#4be277" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="#1a1c1f" stroke="#3d4a3d" stroke-width="2"/>
+  <circle cx="64" cy="64" r="42" fill="url(#glow)"/>
+  <polygon points="64,22 100,43 100,85 64,106 28,85 28,43" stroke="#bccbb9" stroke-opacity="0.4" stroke-width="3.5" stroke-linejoin="round"/>
+  <polygon points="64,41 84,52.5 84,75.5 64,87 44,75.5 44,52.5" stroke="#bccbb9" stroke-opacity="0.4" stroke-width="3" stroke-linejoin="round"/>
+  <g stroke="#bccbb9" stroke-opacity="0.3" stroke-width="3">
+    <line x1="64" y1="64" x2="64" y2="22"/>
+    <line x1="64" y1="64" x2="100" y2="43"/>
+    <line x1="64" y1="64" x2="100" y2="85"/>
+    <line x1="64" y1="64" x2="64" y2="106"/>
+    <line x1="64" y1="64" x2="28" y2="85"/>
+    <line x1="64" y1="64" x2="28" y2="43"/>
+  </g>
+  <circle cx="64" cy="22" r="6.5" fill="#4be277"/>
+  <circle cx="100" cy="43" r="6.5" fill="#ffba61"/>
+  <circle cx="28" cy="85" r="6.5" fill="#4be277"/>
+  <circle cx="84" cy="75.5" r="5" fill="#ddb7ff"/>
+  <circle cx="64" cy="64" r="10" fill="#1a1c1f" stroke="#4be277" stroke-width="4"/>
+  <circle cx="64" cy="64" r="3.5" fill="#4be277"/>
+</svg>
