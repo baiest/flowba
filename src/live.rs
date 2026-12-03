@@ -73,6 +73,31 @@ impl LiveSessions {
         Ok(local)
     }
 
+    /// Whether Flowba already runs this session.
+    pub fn runs(&self, session: &str) -> bool {
+        self.entries.borrow().iter().any(|e| e.is(session))
+    }
+
+    /// Reopens an existing conversation inside Flowba. Its id is known from
+    /// the start, so it is selected by that id.
+    pub fn resume(&self, cwd: &Path, session: &SessionId) -> Result<(), HostError> {
+        if self.runs(session.as_str()) {
+            return Ok(());
+        }
+        let handle = self.host.start(cwd, Some(session))?;
+        self.entries.borrow_mut().push(Entry {
+            local: session.as_str().to_string(),
+            cwd: cwd.to_path_buf(),
+            control: handle.control,
+            events: handle.events,
+            state: LiveState {
+                session: Some(session.clone()),
+                ..LiveState::default()
+            },
+        });
+        Ok(())
+    }
+
     /// Takes in what the processes reported. Returns `(local key, session id)`
     /// for sessions Claude Code just named, so a selection can follow.
     pub fn pump(&self) -> Vec<(String, SessionId)> {

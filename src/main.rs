@@ -203,6 +203,34 @@ impl Screen {
             return;
         }
         app.set_continue_warning("".into());
+        let selected = app.get_selected_session().to_string();
+        let Ok(id) = SessionId::new(selected) else {
+            return;
+        };
+        match self.live.resume(&target.cwd, &id) {
+            Ok(()) => {
+                app.set_show_activity(false);
+                show_launch(&app, "Sesión reabierta. Escribe tu mensaje.".into(), true);
+                self.refresh(true);
+            }
+            Err(e) => show_launch(
+                &app,
+                format!("No se pudo abrir Claude Code: {}", gui::es_host_error(&e)),
+                false,
+            ),
+        }
+    }
+
+    /// "Abrir en terminal": the old way, a terminal window on the session.
+    fn open_in_terminal(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let sessions = self.sessions.list().unwrap_or_default();
+        let Some(target) = gui::continue_target(&sessions, &app.get_selected_session()) else {
+            show_launch(&app, "La sesión seleccionada ya no existe.".into(), false);
+            return;
+        };
         let (note, ok) = gui::launch_note(
             &target.cwd,
             &target.launch,
@@ -504,7 +532,7 @@ impl Screen {
         } else if view.failed {
             "El último turno falló.".to_string()
         } else if view.text.is_empty() {
-            "Sesión nueva. Escribe tu primer mensaje.".to_string()
+            "Escribe tu mensaje.".to_string()
         } else {
             "Lista. Escribe tu siguiente mensaje.".to_string()
         };
@@ -899,6 +927,10 @@ fn main() -> Result<(), slint::PlatformError> {
     app.on_continue_session({
         let screen = screen.clone();
         move |force| screen.continue_session(force)
+    });
+    app.on_open_in_terminal({
+        let screen = screen.clone();
+        move || screen.open_in_terminal()
     });
     app.on_new_session({
         let screen = screen.clone();

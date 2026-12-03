@@ -1671,6 +1671,7 @@ export component AppWindow inherits Window {
     callback set-filter(string);
     callback toggle-event(int);
     callback toggle-group(string);
+    callback open-in-terminal();
     callback resolve-attention(int);
 
     HorizontalLayout {
@@ -1883,11 +1884,18 @@ export component AppWindow inherits Window {
                     alignment: center;
                     Pill { label: root.timeline.length + " eventos"; }
                 }
-                if root.selected-session != "" && !root.draft: VerticalLayout {
+                if root.selected-session != "" && !root.draft && !root.live: VerticalLayout {
                     alignment: center;
                     PrimaryButton {
                         text: "▶ Continuar";
                         clicked => { root.continue-session(false); }
+                    }
+                }
+                if root.selected-session != "" && !root.draft: VerticalLayout {
+                    alignment: center;
+                    GhostButton {
+                        text: "Abrir en terminal";
+                        clicked => { root.open-in-terminal(); }
                     }
                 }
                 if root.selected-session != "" && !root.draft: VerticalLayout {
