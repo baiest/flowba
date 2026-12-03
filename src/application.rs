@@ -5,6 +5,7 @@ pub mod ingest;
 pub mod normalize;
 pub mod observer;
 pub mod observers;
+pub mod overview;
 pub mod poller;
 pub mod ports;
 pub mod timeline;

@@ -1,0 +1,263 @@
+//! One card per session: what it is about, what it needs from the human and
+//! its latest word. Pure projection of sessions, timeline and attention items;
+//! no store and no UI toolkit. Text for the user is Spanish (like `view`).
+
+use std::collections::HashMap;
+
+use super::normalize::truncate;
+use super::timeline::{EntryKind, EntryStatus, Timeline};
+use super::view::relative_time_es;
+use crate::domain::{AttentionItem, AttentionKind, Millis, Session, SessionId, SessionStatus};
+
+const SHORT_ID_CHARS: usize = 8;
+const HEADLINE_DETAIL_MAX_CHARS: usize = 100;
+
+/// Why a session is where it is in the list. The order of the variants is the
+/// order of the list: what needs the human first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Need {
+    /// A permission, a question or a block is pending.
+    WaitsForYou,
+    /// Claude finished a turn and the human has not opened the session since.
+    FinishedUnseen,
+    Working,
+    /// Waiting with nothing new, or closed.
+    Idle,
+}
+
+impl Need {
+    pub fn as_ui(self) -> &'static str {
+        match self {
+            Self::WaitsForYou => "needs-you",
+            Self::FinishedUnseen => "finished",
+            Self::Working => "working",
+            Self::Idle => "idle",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCard {
+    pub id: SessionId,
+    pub project: String,
+    pub cwd: String,
+    pub title: String,
+    pub status: SessionStatus,
+    pub need: Need,
+    /// One line: what it is doing, or what it needs, or how it ended.
+    pub headline: String,
+    pub last_message: Option<String>,
+    /// Unattended attention items.
+    pub pending: u32,
+    pub last_event_at: Millis,
+    /// "hace 5 min".
+    pub ago: String,
+}
+
+pub fn short_id(id: &SessionId) -> String {
+    id.as_str().chars().take(SHORT_ID_CHARS).collect()
+}
+
+/// The title the user sees: the best one stored, else the first prompt seen by
+/// the timeline (sessions from before titles were stored), else a short id.
+pub fn display_title(session: &Session, timeline: &Timeline) -> String {
+    session
+        .digest
+        .title
+        .clone()
+        .or_else(|| timeline.session_title(&session.id).map(str::to_string))
+        .unwrap_or_else(|| format!("sesión {}", short_id(&session.id)))
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+}
+
+fn need_of(session: &Session, pending: u32) -> Need {
+    if pending > 0 {
+        return Need::WaitsForYou;
+    }
+    match session.status {
+        SessionStatus::Active | SessionStatus::Error => Need::Working,
+        SessionStatus::Waiting | SessionStatus::Done => {
+            if session.digest.has_unseen_message() {
+                Need::FinishedUnseen
+            } else {
+                Need::Idle
+            }
+        }
+    }
+}
+
+fn headline(
+    session: &Session,
+    need: Need,
+    waiting_on: Option<&AttentionItem>,
+    doing: Option<&str>,
+) -> String {
+    let detail = |text: &str| truncate(first_line(text), HEADLINE_DETAIL_MAX_CHARS);
+    let last = session.digest.last_message.as_deref().map(detail);
+    match need {
+        Need::WaitsForYou => match waiting_on {
+            Some(item) if item.kind == AttentionKind::Blocked => {
+                format!("Bloqueada: {}", detail(&item.message))
+            }
+            Some(item) => format!("Te espera: {}", detail(&item.message)),
+            None => "Te espera".to_string(),
+        },
+        Need::FinishedUnseen => match last {
+            Some(text) => format!("Terminó: {text}"),
+            None => "Terminó".to_string(),
+        },
+        Need::Working => match doing {
+            Some(text) => format!("Trabajando · {}", detail(text)),
+            None => "Trabajando".to_string(),
+        },
+        Need::Idle if session.status == SessionStatus::Done => "Cerrada".to_string(),
+        Need::Idle => match last {
+            Some(text) => format!("Lista · {text}"),
+            None => "En pausa".to_string(),
+        },
+    }
+}
+
+/// Cards for every session, ordered by what needs the human first, then the
+/// most recent activity.
+pub fn build_cards(
+    sessions: &[Session],
+    timeline: &Timeline,
+    attention: &[AttentionItem],
+    now: Millis,
+) -> Vec<SessionCard> {
+    let mut oldest_pending: HashMap<&SessionId, (&AttentionItem, u32)> = HashMap::new();
+    for item in attention.iter().filter(|a| a.resolved_at.is_none()) {
+        oldest_pending
+            .entry(&item.session_id)
+            .and_modify(|(_, n)| *n += 1)
+            .or_insert((item, 1));
+    }
+    let mut doing: HashMap<&SessionId, &str> = HashMap::new();
+    for entry in timeline.newest_first() {
+        doing.entry(&entry.session_id).or_insert(&entry.description);
+    }
+
+    let mut cards: Vec<SessionCard> = sessions
+        .iter()
+        .map(|s| {
+            let (waiting_on, pending) = match oldest_pending.get(&s.id) {
+                Some((item, n)) => (Some(*item), *n),
+                None => (None, 0),
+            };
+            let need = need_of(s, pending);
+            SessionCard {
+                id: s.id.clone(),
+                project: s.project.clone(),
+                cwd: s.cwd.clone(),
+                title: display_title(s, timeline),
+                status: s.status,
+                need,
+                headline: headline(s, need, waiting_on, doing.get(&s.id).copied()),
+                last_message: s.digest.last_message.clone(),
+                pending,
+                last_event_at: s.last_event_at,
+                ago: relative_time_es(now, s.last_event_at),
+            }
+        })
+        .collect();
+    cards.sort_by(|a, b| {
+        a.need
+            .cmp(&b.need)
+            .then_with(|| b.last_event_at.cmp(&a.last_event_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    cards
+}
+
+/// Lowercase and without Spanish accents, so "sesion" finds "sesión".
+fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+/// Cards whose title, project or folder contain every word of `query`
+/// (case and accents ignored). An empty query keeps them all, in order.
+pub fn filter_cards(cards: &[SessionCard], query: &str) -> Vec<SessionCard> {
+    let terms: Vec<String> = query.split_whitespace().map(fold).collect();
+    cards
+        .iter()
+        .filter(|c| {
+            let haystack = fold(&format!("{} {} {}", c.title, c.project, c.cwd));
+            terms.iter().all(|t| haystack.contains(t.as_str()))
+        })
+        .cloned()
+        .collect()
+}
+
+/// What Claude did in a session's latest turn (since its last prompt).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ActivitySummary {
+    pub files_edited: u32,
+    pub commands: u32,
+    pub reads: u32,
+    pub errors: u32,
+}
+
+const EDIT_TOOLS: &[&str] = &["Edit", "MultiEdit", "Write", "NotebookEdit"];
+
+pub fn summarize_latest_turn(timeline: &Timeline, session: &SessionId) -> ActivitySummary {
+    let mut summary = ActivitySummary::default();
+    let mut edited: Vec<&str> = Vec::new();
+    for entry in timeline.newest_first().filter(|e| &e.session_id == session) {
+        if entry.kind == EntryKind::Prompt {
+            break;
+        }
+        if entry.status == EntryStatus::Failed {
+            summary.errors += entry.count;
+        }
+        match (entry.kind, entry.tool.as_deref()) {
+            (EntryKind::Tool, Some(tool)) if EDIT_TOOLS.contains(&tool) => {
+                edited.extend(entry.files.iter().map(String::as_str));
+            }
+            (EntryKind::Tool, Some("Bash")) => summary.commands += entry.count,
+            (EntryKind::Tool, Some("Read")) => summary.reads += entry.count,
+            _ => {}
+        }
+    }
+    edited.sort_unstable();
+    edited.dedup();
+    summary.files_edited = u32::try_from(edited.len()).unwrap_or(u32::MAX);
+    summary
+}
+
+fn plural(n: u32, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// "3 archivos editados · 2 comandos · 1 error"; empty when nothing happened.
+pub fn activity_text_es(a: &ActivitySummary) -> String {
+    let parts = [
+        (a.files_edited, "archivo editado", "archivos editados"),
+        (a.commands, "comando", "comandos"),
+        (a.reads, "archivo leído", "archivos leídos"),
+        (a.errors, "error", "errores"),
+    ];
+    let shown: Vec<String> = parts
+        .iter()
+        .filter(|(n, _, _)| *n > 0)
+        .map(|(n, one, many)| plural(*n, one, many))
+        .collect();
+    shown.join(" · ")
+}
