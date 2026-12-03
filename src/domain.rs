@@ -318,6 +318,15 @@ pub fn project_name_from_cwd(cwd: &str) -> String {
         .unwrap_or_else(|| "(sin proyecto)".to_string())
 }
 
+/// The person's answer to a permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionAnswer {
+    Allow,
+    /// Allow, and stop asking for this kind of action in this session.
+    AllowAlways,
+    Deny,
+}
+
 /// What a Claude Code process Flowba runs reports, independent of the wire
 /// format (see `infrastructure::claude_stream`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,6 +352,9 @@ pub enum AgentEvent {
         summary: String,
         /// The tool input as JSON, to hand back when allowing.
         input: String,
+        /// The "allow from now on" options Claude offers, as a JSON array
+        /// (`[]` when none).
+        suggestions: String,
     },
     /// The turn is over; `interrupted` when it was cut short.
     TurnEnded {

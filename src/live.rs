@@ -8,7 +8,7 @@ use std::sync::mpsc::Receiver;
 
 use flowba::application::live::{LiveState, PermissionPrompt};
 use flowba::application::ports::{AgentControl, AgentHost, HostError};
-use flowba::domain::{AgentEvent, SessionId};
+use flowba::domain::{AgentEvent, PermissionAnswer, SessionId};
 
 struct Entry {
     /// Stands for the session until Claude Code names it (first message).
@@ -113,7 +113,16 @@ impl LiveSessions {
         Ok(())
     }
 
-    pub fn answer(&self, selected: &str, allow: bool) -> Result<(), HostError> {
+    pub fn interrupt(&self, selected: &str) -> Result<(), HostError> {
+        let mut entries = self.entries.borrow_mut();
+        let entry = entries
+            .iter_mut()
+            .find(|e| e.is(selected))
+            .ok_or(HostError::Closed)?;
+        entry.control.interrupt()
+    }
+
+    pub fn answer(&self, selected: &str, answer: PermissionAnswer) -> Result<(), HostError> {
         let mut entries = self.entries.borrow_mut();
         let entry = entries
             .iter_mut()
@@ -122,9 +131,12 @@ impl LiveSessions {
         let Some(prompt) = entry.state.permission.take() else {
             return Ok(());
         };
-        entry
-            .control
-            .answer_permission(&prompt.request_id, allow, &prompt.input)
+        entry.control.answer_permission(
+            &prompt.request_id,
+            answer,
+            &prompt.input,
+            &prompt.suggestions,
+        )
     }
 
     /// Ends the process of the selected session and forgets it.

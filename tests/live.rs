@@ -1,8 +1,10 @@
 //! Claude Code's stream-json as events, and what a live session shows.
 
 use flowba::application::live::LiveState;
-use flowba::domain::{AgentEvent, SessionId};
-use flowba::infrastructure::claude_stream::{parse_line, permission_line, user_message_line};
+use flowba::domain::{AgentEvent, PermissionAnswer, SessionId};
+use flowba::infrastructure::claude_stream::{
+    interrupt_line, parse_line, permission_line, user_message_line,
+};
 
 fn fixture() -> Vec<Vec<AgentEvent>> {
     include_str!("fixtures/claude_stream.jsonl")
@@ -91,7 +93,7 @@ fn lines_written_to_claude_have_the_documented_shape() {
 
     let input = r#"{"file_path":"a.txt"}"#;
     let allow: serde_json::Value =
-        serde_json::from_str(&permission_line("r1", true, input)).unwrap();
+        serde_json::from_str(&permission_line("r1", PermissionAnswer::Allow, input, "[]")).unwrap();
     assert_eq!(allow["type"], "control_response");
     assert_eq!(allow["response"]["request_id"], "r1");
     assert_eq!(allow["response"]["response"]["behavior"], "allow");
@@ -101,7 +103,7 @@ fn lines_written_to_claude_have_the_documented_shape() {
     );
 
     let deny: serde_json::Value =
-        serde_json::from_str(&permission_line("r1", false, input)).unwrap();
+        serde_json::from_str(&permission_line("r1", PermissionAnswer::Deny, input, "[]")).unwrap();
     assert_eq!(deny["response"]["response"]["behavior"], "deny");
 }
 
@@ -152,4 +154,66 @@ fn a_failed_turn_is_marked() {
         interrupted: false,
     });
     assert!(s.failed);
+}
+
+#[test]
+fn allowing_always_hands_back_what_claude_offered() {
+    let offered = r#"[{"type":"setMode","mode":"acceptEdits","destination":"session"}]"#;
+    let line: serde_json::Value = serde_json::from_str(&permission_line(
+        "r1",
+        PermissionAnswer::AllowAlways,
+        r#"{"file_path":"a.txt"}"#,
+        offered,
+    ))
+    .unwrap();
+    let answer = &line["response"]["response"];
+    assert_eq!(answer["behavior"], "allow");
+    assert_eq!(answer["updatedPermissions"][0]["mode"], "acceptEdits");
+}
+
+#[test]
+fn interrupt_is_a_control_request() {
+    let line: serde_json::Value = serde_json::from_str(&interrupt_line("i1")).unwrap();
+    assert_eq!(line["type"], "control_request");
+    assert_eq!(line["request_id"], "i1");
+    assert_eq!(line["request"]["subtype"], "interrupt");
+}
+
+#[test]
+fn the_real_permission_request_offers_allow_always() {
+    let ask = fixture().into_iter().flatten().find_map(|e| match e {
+        AgentEvent::PermissionAsked { suggestions, .. } => Some(suggestions),
+        _ => None,
+    });
+    let mut s = LiveState::default();
+    s.apply(&AgentEvent::PermissionAsked {
+        request_id: "r".into(),
+        tool: "Write".into(),
+        summary: "x".into(),
+        input: "{}".into(),
+        suggestions: ask.unwrap(),
+    });
+    assert!(s.permission.unwrap().can_allow_always());
+    let mut none = LiveState::default();
+    none.apply(&AgentEvent::PermissionAsked {
+        request_id: "r".into(),
+        tool: "Bash".into(),
+        summary: "x".into(),
+        input: "{}".into(),
+        suggestions: "[]".into(),
+    });
+    assert!(!none.permission.unwrap().can_allow_always());
+}
+
+#[test]
+fn an_interrupted_turn_leaves_the_session_ready() {
+    let mut s = LiveState::default();
+    s.begin_turn();
+    s.apply(&AgentEvent::Text("a medias".into()));
+    s.apply(&AgentEvent::TurnEnded {
+        ok: true,
+        interrupted: true,
+    });
+    assert!(!s.busy && !s.ended && !s.failed);
+    assert_eq!(s.text, "a medias");
 }

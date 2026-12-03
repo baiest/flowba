@@ -8,10 +8,10 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
-use super::claude_stream::{parse_line, permission_line, user_message_line};
+use super::claude_stream::{interrupt_line, parse_line, permission_line, user_message_line};
 use super::terminal::find_program;
 use crate::application::ports::{AgentControl, AgentHandle, AgentHost, HostError};
-use crate::domain::{AgentEvent, SessionId};
+use crate::domain::{AgentEvent, PermissionAnswer, SessionId};
 
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
@@ -68,6 +68,7 @@ impl AgentHost for ClaudeHost {
             control: Box::new(ChildControl {
                 child: Some(child),
                 stdin: Some(stdin),
+                interrupts: 0,
             }),
             events: rx,
         })
@@ -77,6 +78,7 @@ impl AgentHost for ClaudeHost {
 struct ChildControl {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
+    interrupts: u32,
 }
 
 impl ChildControl {
@@ -96,10 +98,19 @@ impl AgentControl for ChildControl {
     fn answer_permission(
         &mut self,
         request_id: &str,
-        allow: bool,
+        answer: PermissionAnswer,
         input: &str,
+        suggestions: &str,
     ) -> Result<(), HostError> {
-        self.write_line(&permission_line(request_id, allow, input))
+        self.write_line(&permission_line(request_id, answer, input, suggestions))
+    }
+
+    fn interrupt(&mut self) -> Result<(), HostError> {
+        self.interrupts += 1;
+        self.write_line(&interrupt_line(&format!(
+            "flowba-interrupt-{}",
+            self.interrupts
+        )))
     }
 
     fn stop(&mut self) {

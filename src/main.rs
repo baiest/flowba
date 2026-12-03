@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use chrono::Local;
 use flowba::application::forget::forget_session;
+use flowba::application::live::PermissionPrompt;
 use flowba::application::observer::EventBus;
 use flowba::application::observers::TimelineFeed;
 use flowba::application::overview::{
@@ -30,7 +31,9 @@ use flowba::application::timeline::Timeline;
 use flowba::application::titles::{
     TITLE_MAX_CHARS, TitleRefresher, TitleRequest, generate_and_store,
 };
-use flowba::domain::{AttentionId, AttentionItem, Session, SessionId, TitleSource};
+use flowba::domain::{
+    AttentionId, AttentionItem, PermissionAnswer, Session, SessionId, TitleSource,
+};
 use flowba::infrastructure::claude_host::ClaudeHost;
 use flowba::infrastructure::claude_titles::ClaudeTitleGenerator;
 use flowba::infrastructure::clock::SystemClock;
@@ -298,6 +301,8 @@ impl Screen {
         let Ok(id) = SessionId::new(selected) else {
             return;
         };
+        // A session Flowba runs must not outlive its deletion.
+        self.live.stop(id.as_str());
         match forget_session(&*self.events, &*self.sessions, &*self.attention, &id) {
             Ok(_) => {
                 if let Ok(mut timeline) = self.timeline.lock() {
@@ -462,6 +467,11 @@ impl Screen {
             return;
         };
         app.set_live_busy(view.busy);
+        app.set_live_can_always(
+            view.permission
+                .as_ref()
+                .is_some_and(PermissionPrompt::can_allow_always),
+        );
         app.set_live_permission(
             view.permission
                 .as_ref()
@@ -682,28 +692,47 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     app.on_answer_permission({
         let screen = screen.clone();
-        move |allow| {
+        move |answer| {
             let Some(app) = screen.app.upgrade() else {
                 return;
             };
+            let answer = match answer.as_str() {
+                "always" => PermissionAnswer::AllowAlways,
+                "deny" => PermissionAnswer::Deny,
+                _ => PermissionAnswer::Allow,
+            };
             let selected = app.get_selected_session();
-            if let Err(e) = screen.live.answer(selected.as_str(), allow) {
+            if let Err(e) = screen.live.answer(selected.as_str(), answer) {
                 show_launch(
                     &app,
                     format!("No se pudo responder: {}", gui::es_host_error(&e)),
                     false,
                 );
             }
+            // Answered here: the item in the inbox is settled, whatever the
+            // answer (a denial leaves no later event to clear it).
+            if let Ok(id) = SessionId::new(selected.as_str()) {
+                let _ = screen
+                    .attention
+                    .resolve_session(&id, screen.clock.now_millis());
+            }
             screen.refresh(false);
         }
     });
-    app.on_stop_live({
+    app.on_interrupt_live({
         let screen = screen.clone();
         move || {
-            if let Some(app) = screen.app.upgrade() {
-                screen.live.stop(app.get_selected_session().as_str());
-                screen.refresh(true);
+            let Some(app) = screen.app.upgrade() else {
+                return;
+            };
+            if let Err(e) = screen.live.interrupt(app.get_selected_session().as_str()) {
+                show_launch(
+                    &app,
+                    format!("No se pudo interrumpir: {}", gui::es_host_error(&e)),
+                    false,
+                );
             }
+            screen.refresh(false);
         }
     });
     app.on_rename_session({

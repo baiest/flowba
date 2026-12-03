@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::application::normalize::describe_tool;
-use crate::domain::{AgentEvent, SessionId};
+use crate::domain::{AgentEvent, PermissionAnswer, SessionId};
 
 /// The events one stdout line carries (none for lines Flowba ignores).
 pub fn parse_line(line: &str) -> Vec<AgentEvent> {
@@ -54,6 +54,10 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
                 tool: tool.to_string(),
                 summary: describe_tool(tool, Some(&r["input"])),
                 input: r["input"].to_string(),
+                suggestions: r["permission_suggestions"].as_array().map_or_else(
+                    || "[]".to_string(),
+                    |_| r["permission_suggestions"].to_string(),
+                ),
             }]
         }
         Some("result") => vec![AgentEvent::TurnEnded {
@@ -74,14 +78,32 @@ pub fn user_message_line(text: &str) -> String {
 }
 
 /// The answer to a `can_use_tool` request.
-pub fn permission_line(request_id: &str, allow: bool, input: &str) -> String {
-    let response = if allow {
-        let input: Value = serde_json::from_str(input).unwrap_or(Value::Null);
-        json!({"behavior": "allow", "updatedInput": input})
-    } else {
-        json!({"behavior": "deny", "message": "Denied by the user in Flowba"})
+pub fn permission_line(
+    request_id: &str,
+    answer: PermissionAnswer,
+    input: &str,
+    suggestions: &str,
+) -> String {
+    let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+    let response = match answer {
+        PermissionAnswer::Allow => json!({"behavior": "allow", "updatedInput": parse(input)}),
+        PermissionAnswer::AllowAlways => json!({
+            "behavior": "allow",
+            "updatedInput": parse(input),
+            "updatedPermissions": parse(suggestions),
+        }),
+        PermissionAnswer::Deny => {
+            json!({"behavior": "deny", "message": "Denied by the user in Flowba"})
+        }
     };
     json!({"type": "control_response", "response": {
         "subtype": "success", "request_id": request_id, "response": response}})
+    .to_string()
+}
+
+/// Asks Claude Code to cut the running turn short.
+pub fn interrupt_line(request_id: &str) -> String {
+    json!({"type": "control_request", "request_id": request_id,
+           "request": {"subtype": "interrupt"}})
     .to_string()
 }

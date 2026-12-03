@@ -9,7 +9,7 @@ use std::sync::mpsc::Receiver;
 
 use crate::domain::{
     AgentEvent, AttentionId, AttentionItem, AttentionKind, Event, EventId, Millis, NewAttention,
-    NewEvent, Session, SessionId, TitleSource,
+    NewEvent, PermissionAnswer, Session, SessionId, TitleSource,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,13 +137,17 @@ pub trait AgentHost: Send + Sync {
 
 pub trait AgentControl: Send {
     fn send(&mut self, text: &str) -> Result<(), HostError>;
-    /// Answers a `PermissionAsked`; `input` is the one that came with it.
+    /// Answers a `PermissionAsked`; `input` and `suggestions` are the ones
+    /// that came with it.
     fn answer_permission(
         &mut self,
         request_id: &str,
-        allow: bool,
+        answer: PermissionAnswer,
         input: &str,
+        suggestions: &str,
     ) -> Result<(), HostError>;
+    /// Cuts the running turn short; the process stays alive.
+    fn interrupt(&mut self) -> Result<(), HostError>;
     /// Ends the process (closing its input first, then forcing it).
     fn stop(&mut self);
 }

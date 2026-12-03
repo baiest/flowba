@@ -9,6 +9,8 @@ pub struct PermissionPrompt {
     pub request_id: String,
     pub summary: String,
     pub input: String,
+    /// "Allow from now on" options; `[]` when there are none.
+    pub suggestions: String,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -26,6 +28,13 @@ pub struct LiveState {
     pub ended: bool,
     /// The last turn ended in an error.
     pub failed: bool,
+}
+
+impl PermissionPrompt {
+    /// Claude offered a way to stop asking for this kind of action.
+    pub fn can_allow_always(&self) -> bool {
+        self.suggestions.trim() != "[]" && !self.suggestions.trim().is_empty()
+    }
 }
 
 impl LiveState {
@@ -58,12 +67,14 @@ impl LiveState {
                 request_id,
                 summary,
                 input,
+                suggestions,
                 ..
             } => {
                 self.permission = Some(PermissionPrompt {
                     request_id: request_id.clone(),
                     summary: summary.clone(),
                     input: input.clone(),
+                    suggestions: suggestions.clone(),
                 });
             }
             AgentEvent::TurnEnded { ok, .. } => {

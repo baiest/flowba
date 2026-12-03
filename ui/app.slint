@@ -553,7 +553,7 @@ component Composer inherits Rectangle {
         VerticalLayout {
             alignment: center;
             if root.busy: GhostButton {
-                text: "Detener";
+                text: "Interrumpir";
                 clicked => { root.stop(); }
             }
             if !root.busy: PrimaryButton {
@@ -1515,9 +1515,11 @@ export component AppWindow inherits Window {
     in property <bool> live;
     in property <bool> live-busy;
     in property <string> live-permission;
+    in property <bool> live-can-always;
     callback send-message(string);
-    callback stop-live();
-    callback answer-permission(bool);
+    callback interrupt-live();
+    // "allow" | "always" | "deny"
+    callback answer-permission(string);
     in-out property <bool> renaming;
     in-out property <bool> generate-titles;
     callback rename-session(string, string);
@@ -1981,18 +1983,22 @@ export component AppWindow inherits Window {
                       }
                       VerticalLayout {
                           alignment: center;
-                          PrimaryButton { text: "Permitir"; clicked => { root.answer-permission(true); } }
+                          PrimaryButton { text: "Permitir"; clicked => { root.answer-permission("allow"); } }
+                      }
+                      if root.live-can-always: VerticalLayout {
+                          alignment: center;
+                          GhostButton { text: "Siempre en esta sesión"; clicked => { root.answer-permission("always"); } }
                       }
                       VerticalLayout {
                           alignment: center;
-                          GhostButton { text: "Negar"; clicked => { root.answer-permission(false); } }
+                          GhostButton { text: "Negar"; clicked => { root.answer-permission("deny"); } }
                       }
                   }
               }
               if root.live: Composer {
                   busy: root.live-busy;
                   send(text) => { root.send-message(text); }
-                  stop => { root.stop-live(); }
+                  stop => { root.interrupt-live(); }
               }
             }
 
