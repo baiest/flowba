@@ -9,11 +9,15 @@ Flowba is a local desktop app for supervising several
 [Claude Code](https://claude.com/claude-code) sessions from a single window:
 what each agent is doing, in which project, and what it needs from you.
 
-- **Real-time timeline** of all your sessions: prompts, tools, touched files,
-  results. Repetitive activity is grouped, and what Claude **did** (observed)
-  is kept apart from what it **said it would do** (declared plans).
-- **Attention inbox**: permission requests, waits and blocks stay pending
-  until you deal with them.
+- **One card per session**, ordered by what needs you: its name, project and
+  one line ("Te espera: permiso…", "Trabajando · Editar x.rs", "Lista · …").
+  Search them, open one to read Claude's last message and what its latest turn
+  did; the full timeline of prompts, tools and files is behind *Ver actividad*.
+- **Attention inbox**: permission requests, waits, blocks and turns that
+  finished while you were away stay pending until you deal with them. A long
+  turn that ends in the background flashes the taskbar.
+- **Names that say what a session is about**: yours (pinned), Claude Code's
+  title, or an optional one written by Claude Code itself.
 - **Continue or start sessions**: resume any session in a terminal
   (`claude --resume`), open a new one in any folder or without a project, and
   delete the ones you no longer need from Flowba.
@@ -43,7 +47,7 @@ each release's notes.
 
 Then open Flowba and click **Conectar** (*Connect*). Flowba adds its hooks to
 `~/.claude/settings.json` (after backing it up, without touching anything
-else). Claude Code sessions you start from then on show up in the timeline.
+else). Claude Code sessions you start from then on show up in Flowba.
 
 From 0.0.1-beta.3 on, new versions install themselves: Flowba shows
 *"Flowba X disponible"* (available) and **Actualizar** (update) does the rest.
@@ -56,7 +60,7 @@ Claude Code ──hook (JSON on stdin)──▶ flowba-hook ──▶ SQLite ◀
 - `flowba-hook` is a small executable Claude Code calls on every event. It
   validates the JSON, normalizes it and stores it without duplicates. It never
   prints anything and never fails, so it cannot get in Claude's way.
-- The window reads the database every half second and projects the timeline.
+- The window reads the database every half second and projects sessions, cards and the timeline.
 
 Layered architecture (domain / application / infrastructure / interface), with
 injected ports (the database is swappable) and an event bus with observers.
