@@ -5,67 +5,69 @@
 <h1 align="center">Flowba</h1>
 <p align="center"><b>One place. Every agent. Full control.</b></p>
 
-Flowba es una app de escritorio local para supervisar varias sesiones de
-[Claude Code](https://claude.com/claude-code) desde una sola ventana: qué está
-haciendo cada agente, en qué proyecto, y qué necesita de ti.
+Flowba is a local desktop app for supervising several
+[Claude Code](https://claude.com/claude-code) sessions from a single window:
+what each agent is doing, in which project, and what it needs from you.
 
-- **Timeline en tiempo real** de todas tus sesiones: prompts, herramientas,
-  archivos tocados, resultados. Agrupa la actividad repetitiva y distingue lo
-  **observado** (lo que Claude hizo) de lo **declarado** (sus planes).
-- **Bandeja de atención**: permisos, esperas y bloqueos quedan pendientes hasta
-  que los atiendes.
-- **Local y privado**: lee los hooks oficiales de Claude Code y guarda todo en
-  SQLite en tu equipo. Sin servidores, sin cuenta, sin telemetría.
+- **Real-time timeline** of all your sessions: prompts, tools, touched files,
+  results. Repetitive activity is grouped, and what Claude **did** (observed)
+  is kept apart from what it **said it would do** (declared plans).
+- **Attention inbox**: permission requests, waits and blocks stay pending
+  until you deal with them.
+- **Local and private**: reads Claude Code's official hooks and stores
+  everything in SQLite on your machine. No servers, no account, no telemetry.
 
-> Estado: **beta** (`0.0.1-beta.1`). Windows 10/11 y macOS 11+.
+> Status: **beta** (`0.0.1-beta.1`). Windows 10/11 and macOS 11+.
+> The interface is in Spanish for now.
 
-## Instalar
-Descarga la última versión desde
+## Install
+Download the latest version from
 [Releases](https://github.com/baiest/flowba/releases):
 
-| Sistema | Archivo |
+| System | File |
 |---|---|
-| Windows | `Flowba-<versión>-windows-x64-setup.exe` (o el `.zip` portable) |
-| macOS (Apple Silicon e Intel) | `Flowba-<versión>-macos-universal.dmg` |
+| Windows | `Flowba-<version>-windows-x64-setup.exe` (or the portable `.zip`) |
+| macOS (Apple Silicon and Intel) | `Flowba-<version>-macos-universal.dmg` |
 
-Las betas aún no están firmadas: Windows muestra *"Windows protegió su PC"*
-(*Más información → Ejecutar de todas formas*) y macOS pide confirmar en
-*Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente*.
+Betas are not code-signed yet: Windows shows *"Windows protected your PC"*
+(*More info → Run anyway*), and macOS asks you to confirm in *System
+Settings → Privacy & Security → Open Anyway*. Step-by-step instructions are in
+each release's notes.
 
-Luego abre Flowba y pulsa **Conectar**. Flowba añade sus hooks a
-`~/.claude/settings.json` (con copia de seguridad, sin tocar nada más). Las
-sesiones de Claude Code que abras desde ese momento aparecen en el timeline.
+Then open Flowba and click **Conectar** (*Connect*). Flowba adds its hooks to
+`~/.claude/settings.json` (after backing it up, without touching anything
+else). Claude Code sessions you start from then on show up in the timeline.
 
-## Cómo funciona
+## How it works
 ```
-Claude Code ──hook (JSON por stdin)──▶ flowba-hook ──▶ SQLite ◀── Flowba (ventana)
+Claude Code ──hook (JSON on stdin)──▶ flowba-hook ──▶ SQLite ◀── Flowba (window)
 ```
-- `flowba-hook` es un ejecutable pequeño que Claude Code llama en cada evento.
-  Valida el JSON, lo normaliza y lo guarda sin duplicados. Nunca imprime nada
-  ni falla, para no interferir con Claude.
-- La ventana lee la base de datos cada medio segundo y proyecta el timeline.
+- `flowba-hook` is a small executable Claude Code calls on every event. It
+  validates the JSON, normalizes it and stores it without duplicates. It never
+  prints anything and never fails, so it cannot get in Claude's way.
+- The window reads the database every half second and projects the timeline.
 
-Arquitectura por capas (dominio / aplicación / infraestructura / interfaz),
-con puertos inyectados (la base de datos es intercambiable) y un bus de
-eventos con observadores. Ver `src/`.
+Layered architecture (domain / application / infrastructure / interface), with
+injected ports (the database is swappable) and an event bus with observers.
+See `src/`.
 
-## Compilar desde el código
-Requisitos: Rust estable; en Windows, Visual Studio Build Tools (C++).
+## Build from source
+Requirements: stable Rust; on Windows, Visual Studio Build Tools (C++).
 
 ```
 cargo test
 cargo run --bin flowba
 ```
 
-Para registrar el hook de tu build local: `cargo run --bin flowba-hook -- install`
-(o el botón **Conectar** de la app).
+To register the hook of your local build: `cargo run --bin flowba-hook -- install`
+(or the app's **Conectar** button).
 
-Variables útiles: `FLOWBA_DATA_DIR` (carpeta de datos) y `FLOWBA_DB` (ruta de
-la base de datos).
+Useful variables: `FLOWBA_DATA_DIR` (data folder) and `FLOWBA_DB` (database
+path).
 
-## Publicar versiones
-Ver [docs/RELEASING.md](docs/RELEASING.md) y la lista de pruebas
+## Releasing
+See [docs/RELEASING.md](docs/RELEASING.md) and the test checklist
 [docs/e2e-checklist.md](docs/e2e-checklist.md).
 
-## Licencia
+## License
 [MIT](LICENSE)

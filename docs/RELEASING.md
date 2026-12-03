@@ -1,9 +1,9 @@
-# Cómo publicar una versión
+# Releasing Flowba
 
-Las versiones salen de tags `vX.Y.Z` o `vX.Y.Z-beta.N` sobre `main`. El tag
-dispara `.github/workflows/release.yml`, que compila, empaqueta y crea un
-**borrador** de release. Nada es público hasta que alguien prueba el borrador
-y pulsa *Publish release*.
+Versions come from `vX.Y.Z` or `vX.Y.Z-beta.N` tags on `main`. Pushing a tag
+runs `.github/workflows/release.yml`, which builds, packages and creates a
+**draft** release. Nothing is public until someone has tested the draft and
+clicked *Publish release*.
 
 ```
 main ──●──●──●────────●──▶
@@ -11,42 +11,40 @@ main ──●──●──●────────●──▶
      v0.0.1-beta.1   v0.0.1-beta.2 …   v0.0.1
 ```
 
-## Numeración
-- `0.0.1-beta.1`, `0.0.1-beta.2`, …: betas de la misma versión. Si las pruebas
-  encuentran algo, se corrige y sale la siguiente beta.
-- `0.0.1`: cuando una beta pasa todas las pruebas sin cambios.
-- Una versión ya publicada nunca se reemplaza ni se re-etiqueta: siempre
-  sale una nueva.
+## Numbering
+- `0.0.1-beta.1`, `0.0.1-beta.2`, …: betas of the same version. If testing
+  finds a problem, it gets fixed and the next beta goes out.
+- `0.0.1`: once a beta passes every test without changes.
+- A published version is never replaced or re-tagged: a new one is cut instead.
 
-## Pasos
-1. En una rama, sube la versión en `Cargo.toml` y corre `cargo build` para
-   actualizar `Cargo.lock`.
-2. En `CHANGELOG.md`, mueve lo de *Unreleased* a una sección
-   `## [X.Y.Z-beta.N] - AAAA-MM-DD`. Las notas del release salen de ahí.
-3. PR a `main`; espera el CI verde (Windows y macOS).
-4. Con `main` actualizado:
+## Steps
+1. On a branch, bump the version in `Cargo.toml` and run `cargo build` to
+   update `Cargo.lock`.
+2. In `CHANGELOG.md`, move the *Unreleased* items into a
+   `## [X.Y.Z-beta.N] - YYYY-MM-DD` section. The release notes are built from it.
+3. Open a PR to `main` and wait for green CI (Windows and macOS).
+4. With `main` up to date:
    ```
    git tag -a vX.Y.Z-beta.N -m "Flowba X.Y.Z-beta.N"
    git push origin vX.Y.Z-beta.N
    ```
-5. Espera el workflow **Release** (≈15 min). Verifica que el tag coincide con
-   `Cargo.toml`, corre los tests en Windows y macOS, y deja en el borrador:
+5. Wait for the **Release** workflow (~15 min). It checks the tag matches
+   `Cargo.toml`, runs the tests on Windows and macOS, and attaches to the draft:
    - `Flowba-<v>-windows-x64-setup.exe`
    - `Flowba-<v>-windows-x64-portable.zip`
    - `Flowba-<v>-macos-universal.dmg`
    - `SHA256SUMS.txt`
-6. Descarga los archivos del borrador y recorre
-   [`docs/e2e-checklist.md`](e2e-checklist.md) en Windows y en macOS.
-7. ¿Todo bien? *Edit* → *Publish release*. Las betas quedan marcadas como
-   *pre-release*.
-   ¿Algo falla? Borra el borrador (el tag puede quedarse), corrige en `main`
-   y repite con `-beta.N+1`.
+6. Download the draft's files and go through
+   [`docs/e2e-checklist.md`](e2e-checklist.md) on Windows and on macOS.
+7. All good? *Edit* → *Publish release*. Betas are marked *pre-release*.
+   Something broken? Delete the draft (the tag can stay), fix it on `main` and
+   repeat with `-beta.N+1`.
 
-## Íconos
-Los íconos de los instaladores se generan desde `assets/flowba-icon.svg`:
-`python scripts/make_icons.py` (requiere Pillow) y se versionan en
+## Icons
+Installer icons are generated from `assets/flowba-icon.svg` with
+`python scripts/make_icons.py` (needs Pillow) and committed under
 `assets/icons/`.
 
-## Pendiente para versiones estables
-- Firma de código en Windows (evita el aviso de SmartScreen).
-- Apple Developer ID + notarización (evita el bloqueo de Gatekeeper).
+## Still to do before a stable release
+- Windows code signing (removes the SmartScreen warning).
+- Apple Developer ID + notarization (removes the Gatekeeper block).

@@ -1,6 +1,7 @@
 # Builds installers when a version tag is pushed and attaches them to a
 # DRAFT release. Nothing is public until a human has tested the draft and
-# pressed "Publish release". See docs/RELEASING.md.
+# pressed "Publish release". See docs/RELEASING.md (release notes come from
+# packaging/release-notes.md + the version's CHANGELOG.md section).
 name: Release
 
 on:

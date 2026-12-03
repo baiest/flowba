@@ -1,47 +1,46 @@
-> **Beta.** Flowba @VERSION@ es una versión de prueba. Funciona solo en tu
-> equipo: no envía datos a ningún servidor.
+> **Beta.** Flowba @VERSION@ is a test release. It runs entirely on your
+> machine and sends no data anywhere. The interface is in Spanish for now.
 
-## Instalar
+## Install
 
 ### Windows 10 / 11
-1. Descarga `Flowba-@VERSION@-windows-x64-setup.exe` y ábrelo.
-2. Si aparece **"Windows protegió su PC"**: *Más información* → *Ejecutar de
-   todas formas* (el instalador aún no está firmado).
-3. Se instala solo para tu usuario, sin pedir administrador. Abre **Flowba**
-   desde el menú Inicio.
+1. Download `Flowba-@VERSION@-windows-x64-setup.exe` and run it.
+2. If **"Windows protected your PC"** appears: *More info* → *Run anyway*
+   (the installer is not code-signed yet).
+3. It installs for your user only, without admin rights. Open **Flowba** from
+   the Start menu.
 
-¿Sin instalador? Usa `Flowba-@VERSION@-windows-x64-portable.zip`: descomprime
-y abre `flowba.exe` (deja `flowba-hook.exe` en la misma carpeta).
+Prefer no installer? Use `Flowba-@VERSION@-windows-x64-portable.zip`: unzip it
+and run `flowba.exe` (keep `flowba-hook.exe` in the same folder).
 
-### macOS 11 o superior (Apple Silicon e Intel)
-1. Descarga `Flowba-@VERSION@-macos-universal.dmg`, ábrelo y arrastra
-   **Flowba** a **Aplicaciones**.
-2. La app aún no está firmada por Apple, así que la primera vez macOS la
-   bloquea. Ábrela una vez, cierra el aviso y ve a **Ajustes del Sistema →
-   Privacidad y seguridad → "Abrir igualmente"**.
-   Alternativa en Terminal: `xattr -dr com.apple.quarantine /Applications/Flowba.app`
+### macOS 11 or later (Apple Silicon and Intel)
+1. Download `Flowba-@VERSION@-macos-universal.dmg`, open it and drag
+   **Flowba** into **Applications**.
+2. The app is not notarized by Apple yet, so macOS blocks the first launch.
+   Open it once, dismiss the warning, then go to **System Settings → Privacy &
+   Security → "Open Anyway"**.
+   Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Flowba.app`
 
-## Conectar con Claude Code
-Al abrir Flowba verás el aviso *"Flowba aún no está conectado a Claude
-Code"*. Pulsa **Conectar**: Flowba añade sus hooks a
-`~/.claude/settings.json`, guarda antes una copia de seguridad
-(`settings.json.flowba-bak-…`) y no toca el resto de tu configuración. Las
-sesiones de Claude Code que abras **a partir de ahí** aparecerán en el
-timeline.
+## Connect to Claude Code
+When Flowba opens you'll see *"Flowba aún no está conectado a Claude Code"*
+(not connected yet). Click **Conectar** (*Connect*): Flowba adds its hooks to
+`~/.claude/settings.json`, backs the file up first
+(`settings.json.flowba-bak-…`) and leaves the rest of your configuration
+alone. Claude Code sessions you start **from then on** appear in the timeline.
 
-## Desinstalar
-- **Windows:** Configuración → Aplicaciones → Flowba → Desinstalar. Quita
-  también los hooks de Flowba de `settings.json`.
-- **macOS:** en Flowba pulsa **Desconectar** (abajo a la izquierda) y luego
-  mueve la app a la Papelera.
+## Uninstall
+- **Windows:** Settings → Apps → Flowba → Uninstall. This also removes
+  Flowba's hooks from `settings.json`.
+- **macOS:** in Flowba click **Desconectar** (*Disconnect*, bottom left), then
+  move the app to the Trash.
 
-El historial queda en `%LOCALAPPDATA%\Flowba` (Windows) o
-`~/Library/Application Support/Flowba` (macOS); bórralo si no lo quieres.
+Your history stays in `%LOCALAPPDATA%\Flowba` (Windows) or
+`~/Library/Application Support/Flowba` (macOS); delete it if you don't want it.
 
-## Verificar la descarga
-`SHA256SUMS.txt` contiene el SHA-256 de cada archivo.
-- Windows: `Get-FileHash <archivo>`
-- macOS: `shasum -a 256 <archivo>`
+## Verify the download
+`SHA256SUMS.txt` lists the SHA-256 of every file.
+- Windows: `Get-FileHash <file>`
+- macOS: `shasum -a 256 <file>`
 
-## Cambios
+## Changes
 @CHANGES@
