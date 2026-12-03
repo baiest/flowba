@@ -1,0 +1,10 @@
+# cargo-deny, run by CI ("Dependencies" job): `cargo deny check advisories`.
+# Vulnerabilities always fail. Each ignored advisory says why and when to drop it.
+
+[advisories]
+ignore = [
+    # chrono is unmaintained (not a vulnerability). Slint depends on it, so it
+    # stays in the tree even if Flowba drops it; Flowba's own use (3 calls,
+    # local time formatting) can move to jiff. Remove once Slint moves off it.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no vulnerability; pulled in by slint" },
+]
