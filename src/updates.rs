@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
-use flowba::application::update::{Platform, Update, UpdateSource, fetch_verified, pick_update};
+use flowba::application::update::{
+    Platform, Update, UpdateError, UpdateSource, fetch_verified, pick_update,
+};
 use flowba::infrastructure::desktop;
 use flowba::infrastructure::preferences::{PREFERENCES_FILE, Preferences};
 use flowba::infrastructure::updater::{self, InstallKind};
@@ -20,7 +22,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
 enum Msg {
     Checked {
-        result: Result<Option<Update>, String>,
+        result: Result<Option<Update>, UpdateError>,
         manual: bool,
     },
     Progress(u64, Option<u64>),
@@ -89,7 +91,13 @@ impl UpdateFlow {
         };
         if !self.in_place(&update) {
             if let Err(e) = desktop::open_url(&update.page_url) {
-                app.set_update_detail(format!("No se pudo abrir el navegador: {e}").into());
+                app.set_update_detail(
+                    format!(
+                        "No se pudo abrir el navegador: {}",
+                        gui::es_desktop_error(&e)
+                    )
+                    .into(),
+                );
             }
             return;
         }
@@ -115,7 +123,7 @@ impl UpdateFlow {
             };
             let msg = match fetch_verified(&*source, &update, &dir, &mut progress) {
                 Ok(path) => Msg::Ready(path),
-                Err(e) => Msg::Failed(e),
+                Err(e) => Msg::Failed(gui::es_update_error(&e)),
             };
             let _ = tx.send(msg);
         });
@@ -166,7 +174,7 @@ impl UpdateFlow {
                 // An automatic check that fails (offline...) keeps any offer.
                 if manual || self.offer.borrow().is_none() {
                     app.set_update_state("error".into());
-                    app.set_update_detail(e.into());
+                    app.set_update_detail(gui::es_update_error(&e).into());
                 }
             }
             Msg::Progress(done, total) => {
@@ -181,7 +189,7 @@ impl UpdateFlow {
                 }
                 Err(e) => {
                     app.set_update_state("error".into());
-                    app.set_update_detail(e.into());
+                    app.set_update_detail(gui::es_start_update_error(&e).into());
                 }
             },
             Msg::Failed(e) => {

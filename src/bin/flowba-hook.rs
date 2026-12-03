@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 use flowba::application::ingest::{IngestHookEvent, IngestOutcome};
 use flowba::application::observer::EventBus;
-use flowba::application::observers::{AttentionDetector, BlockDetector, SessionTracker};
+use flowba::application::observers::{
+    AttentionDetector, BlockDetector, DigestRecorder, SessionTracker,
+};
 use flowba::application::ports::Clock;
 use flowba::infrastructure::claude_settings::HOOK_EVENTS;
 use flowba::infrastructure::clock::SystemClock;
@@ -66,6 +68,10 @@ fn main() -> ExitCode {
 // ---------- Hook mode ----------
 
 fn run_hook_mode() {
+    // The headless call Flowba makes to name sessions is not a session.
+    if std::env::var_os(flowba::infrastructure::claude_titles::INTERNAL_ENV).is_some() {
+        return;
+    }
     let dir = data_dir(system_env);
     // A panic must not surface as a hook failure in Claude Code.
     let log_dir = dir.clone();
@@ -92,6 +98,7 @@ fn ingest_stdin(dir: &Path) -> Result<(), String> {
     );
     let mut bus = EventBus::new();
     bus.subscribe(Arc::new(SessionTracker::new(store.clone())));
+    bus.subscribe(Arc::new(DigestRecorder::new(store.clone())));
     bus.subscribe(Arc::new(AttentionDetector::new(store.clone())));
     bus.subscribe(Arc::new(BlockDetector::new(store.clone(), store.clone())));
     let ingest = IngestHookEvent::new(store, Arc::new(SystemClock), bus);
@@ -178,9 +185,11 @@ fn install(args: &[String]) -> Result<(), String> {
     let now = SystemClock.now_millis();
 
     let outcome = if options.copy {
-        setup.connect(&current, now)?
+        setup.connect(&current, now).map_err(|e| e.to_string())?
     } else {
-        setup.connect_in_place(&current, now)?
+        setup
+            .connect_in_place(&current, now)
+            .map_err(|e| e.to_string())?
     };
 
     println!("Flowba hook: {}", outcome.hook.display());
@@ -201,8 +210,10 @@ fn install(args: &[String]) -> Result<(), String> {
 fn uninstall(args: &[String]) -> Result<(), String> {
     let options = parse_options(args, false)?;
     let setup = setup(&options)?;
-    let had_hooks = setup.state()? != HookState::NotConnected;
-    let backup = setup.disconnect(SystemClock.now_millis())?;
+    let had_hooks = setup.state().map_err(|e| e.to_string())? != HookState::NotConnected;
+    let backup = setup
+        .disconnect(SystemClock.now_millis())
+        .map_err(|e| e.to_string())?;
     if had_hooks {
         println!("Removed Flowba hooks from {}", setup.settings.display());
     } else {

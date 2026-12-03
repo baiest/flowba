@@ -9,7 +9,7 @@ use flowba::application::forget::forget_session;
 use flowba::application::normalize::normalize;
 use flowba::application::ports::{AppendOutcome, AttentionStore, EventStore, SessionStore};
 use flowba::domain::{
-    AttentionKind, EventId, NewAttention, NewEvent, Session, SessionId, SessionStatus,
+    AttentionKind, EventId, NewAttention, NewEvent, Session, SessionId, SessionStatus, TitleSource,
 };
 use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
@@ -128,6 +128,7 @@ fn session(id: &str, last: i64, status: SessionStatus) -> Session {
         started_at: T0,
         last_event_at: last,
         ended_at: None,
+        digest: Default::default(),
     }
 }
 
@@ -165,6 +166,94 @@ fn session_store_contract(store: Arc<dyn SessionStore>) {
     assert!(!store.delete(&sid("s1")).unwrap(), "already gone");
     assert!(store.get(&sid("s1")).unwrap().is_none());
     assert_eq!(store.list().unwrap().len(), 2);
+}
+
+fn session_title_contract(store: Arc<dyn SessionStore>) {
+    let id = sid("d1");
+
+    // Nothing to write to before the session exists.
+    assert!(!store.set_title(&id, "x", TitleSource::Prompt, T0).unwrap());
+    assert!(!store.set_last_message(&id, "x", T0).unwrap());
+    assert!(!store.mark_seen(&id, T0).unwrap());
+
+    store
+        .save(&session("d1", T0, SessionStatus::Active))
+        .unwrap();
+    let fresh = store.get(&id).unwrap().unwrap();
+    assert_eq!(fresh.digest.title, None);
+    assert!(!fresh.digest.has_unseen_message());
+
+    // A title can be replaced by the same or a higher source, never a lower one.
+    assert!(
+        store
+            .set_title(&id, "first prompt", TitleSource::Prompt, T0 + 1)
+            .unwrap()
+    );
+    assert!(
+        store
+            .set_title(&id, "generated", TitleSource::Generated, T0 + 2)
+            .unwrap()
+    );
+    assert!(
+        store
+            .set_title(&id, "claude's", TitleSource::Claude, T0 + 3)
+            .unwrap()
+    );
+    assert!(
+        store
+            .set_title(&id, "claude's v2", TitleSource::Claude, T0 + 4)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .set_title(&id, "generated again", TitleSource::Generated, T0 + 5)
+            .unwrap()
+    );
+    assert!(
+        store
+            .set_title(&id, "mine", TitleSource::User, T0 + 6)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .set_title(&id, "claude's v3", TitleSource::Claude, T0 + 7)
+            .unwrap()
+    );
+    let d = store.get(&id).unwrap().unwrap().digest;
+    assert_eq!(d.title.as_deref(), Some("mine"));
+    assert_eq!(d.title_source, Some(TitleSource::User));
+    assert_eq!(d.title_updated_at, Some(T0 + 6));
+}
+
+fn session_message_contract(store: Arc<dyn SessionStore>) {
+    let id = sid("d1");
+    store
+        .save(&session("d1", T0, SessionStatus::Active))
+        .unwrap();
+    assert!(
+        store
+            .set_title(&id, "mine", TitleSource::User, T0 + 6)
+            .unwrap()
+    );
+
+    // A new message is unseen until the user opens the session.
+    assert!(store.set_last_message(&id, "all done", T0 + 10).unwrap());
+    assert!(store.get(&id).unwrap().unwrap().digest.has_unseen_message());
+    assert!(store.mark_seen(&id, T0 + 11).unwrap());
+    let d = store.get(&id).unwrap().unwrap().digest;
+    assert_eq!(d.last_message.as_deref(), Some("all done"));
+    assert!(!d.has_unseen_message());
+    assert!(store.set_last_message(&id, "one more", T0 + 12).unwrap());
+    assert!(store.get(&id).unwrap().unwrap().digest.has_unseen_message());
+
+    // The hook keeps saving the session on every event: that must not erase the digest.
+    store
+        .save(&session("d1", T0 + 20, SessionStatus::Waiting))
+        .unwrap();
+    let after = store.get(&id).unwrap().unwrap();
+    assert_eq!(after.status, SessionStatus::Waiting);
+    assert_eq!(after.digest.title.as_deref(), Some("mine"));
+    assert_eq!(after.digest.last_message.as_deref(), Some("one more"));
 }
 
 // ---------- AttentionStore contract ----------
@@ -279,6 +368,12 @@ fn memory_session_store() {
 }
 
 #[test]
+fn memory_session_digest() {
+    session_title_contract(Arc::new(InMemorySessionStore::default()));
+    session_message_contract(Arc::new(InMemorySessionStore::default()));
+}
+
+#[test]
 fn memory_attention_store() {
     attention_store_contract(Arc::new(InMemoryAttentionStore::default()));
 }
@@ -306,6 +401,35 @@ fn sqlite_event_store() {
 #[test]
 fn sqlite_session_store() {
     session_store_contract(Arc::new(SqliteStore::open_in_memory().unwrap()));
+}
+
+#[test]
+fn sqlite_session_digest() {
+    session_title_contract(Arc::new(SqliteStore::open_in_memory().unwrap()));
+    session_message_contract(Arc::new(SqliteStore::open_in_memory().unwrap()));
+}
+
+#[test]
+fn sqlite_migrates_a_beta3_database_keeping_its_sessions() {
+    // A file made by beta.3 (schema version 1) must open with the new columns.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT NOT NULL, project TEXT NOT NULL,                  status TEXT NOT NULL, started_at INTEGER NOT NULL, last_event_at INTEGER NOT NULL,                  ended_at INTEGER);
+             INSERT INTO sessions VALUES ('old1', '/dev/api', 'api', 'active', 1, 2, NULL);
+             CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,                  cwd TEXT NOT NULL, occurred_at INTEGER NOT NULL, hook_event TEXT NOT NULL,                  kind TEXT NOT NULL, subtype TEXT, tool_name TEXT, tool_use_id TEXT, summary TEXT NOT NULL,                  command TEXT, files_json TEXT NOT NULL DEFAULT '[]', result TEXT, origin TEXT NOT NULL,                  raw_json TEXT NOT NULL, dedupe_key TEXT NOT NULL UNIQUE);
+             CREATE TABLE attention (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,                  event_id INTEGER NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL,                  created_at INTEGER NOT NULL, resolved_at INTEGER);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let store = SqliteStore::open(&path).unwrap();
+    let old = SessionStore::get(&store, &sid("old1")).unwrap().unwrap();
+    assert_eq!(old.project, "api");
+    assert_eq!(old.digest.title, None);
+    assert!(SessionStore::set_title(&store, &sid("old1"), "t", TitleSource::User, 5).unwrap());
 }
 
 #[test]

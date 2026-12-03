@@ -12,12 +12,14 @@ use crate::application::ports::{
 };
 use crate::domain::{
     AttentionId, AttentionItem, AttentionKind, Event, EventId, EventKind, Millis, NewAttention,
-    NewEvent, Origin, Session, SessionId, SessionStatus,
+    NewEvent, Origin, Session, SessionDigest, SessionId, SessionStatus, TitleSource,
 };
 
 /// Ordered schema migrations; index + 1 is the resulting `user_version`.
 /// Never edit an existing entry: append a new one.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    // 1: first schema.
+    r#"
 CREATE TABLE events (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id   TEXT    NOT NULL,
@@ -59,7 +61,17 @@ CREATE TABLE attention (
     resolved_at INTEGER
 );
 CREATE INDEX idx_attention_open ON attention(session_id, kind) WHERE resolved_at IS NULL;
-"#];
+"#,
+    // 2: session title and latest message (beta.4).
+    r#"
+ALTER TABLE sessions ADD COLUMN title            TEXT;
+ALTER TABLE sessions ADD COLUMN title_source     TEXT;
+ALTER TABLE sessions ADD COLUMN title_updated_at INTEGER;
+ALTER TABLE sessions ADD COLUMN last_message     TEXT;
+ALTER TABLE sessions ADD COLUMN last_message_at  INTEGER;
+ALTER TABLE sessions ADD COLUMN seen_at          INTEGER;
+"#,
+];
 
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
@@ -259,10 +271,29 @@ fn session_from_row(row: &Row<'_>) -> rusqlite::Result<Session> {
         started_at: row.get(4)?,
         last_event_at: row.get(5)?,
         ended_at: row.get(6)?,
+        digest: digest_from_row(row)?,
     })
 }
 
-const SESSION_COLUMNS: &str = "id, cwd, project, status, started_at, last_event_at, ended_at";
+fn digest_from_row(row: &Row<'_>) -> rusqlite::Result<SessionDigest> {
+    let source: Option<String> = row.get(8)?;
+    Ok(SessionDigest {
+        title: row.get(7)?,
+        title_source: match source {
+            None => None,
+            Some(s) => Some(
+                TitleSource::parse(&s)
+                    .ok_or_else(|| conversion_error(8, format!("unknown title source {s}")))?,
+            ),
+        },
+        title_updated_at: row.get(9)?,
+        last_message: row.get(10)?,
+        last_message_at: row.get(11)?,
+        seen_at: row.get(12)?,
+    })
+}
+
+const SESSION_COLUMNS: &str = "id, cwd, project, status, started_at, last_event_at, ended_at,      title, title_source, title_updated_at, last_message, last_message_at, seen_at";
 
 impl SessionStore for SqliteStore {
     fn get(&self, id: &SessionId) -> StoreResult<Option<Session>> {
@@ -310,6 +341,38 @@ impl SessionStore for SqliteStore {
             .conn()?
             .execute("DELETE FROM sessions WHERE id = ?1", params![id.as_str()])?;
         Ok(removed == 1)
+    }
+
+    fn set_title(
+        &self,
+        id: &SessionId,
+        title: &str,
+        source: TitleSource,
+        at: Millis,
+    ) -> StoreResult<bool> {
+        // One statement, so the priority check and the write cannot race with
+        // the hook process.
+        let changed = self.conn()?.execute(
+            "UPDATE sessions SET title = ?2, title_source = ?3, title_updated_at = ?4              WHERE id = ?1 AND (CASE COALESCE(title_source, '')                  WHEN 'user' THEN 3 WHEN 'claude' THEN 2 WHEN 'generated' THEN 1 ELSE 0 END)                  <= (CASE ?3 WHEN 'user' THEN 3 WHEN 'claude' THEN 2 WHEN 'generated' THEN 1 ELSE 0 END)",
+            params![id.as_str(), title, source.as_str(), at],
+        )?;
+        Ok(changed == 1)
+    }
+
+    fn set_last_message(&self, id: &SessionId, message: &str, at: Millis) -> StoreResult<bool> {
+        let changed = self.conn()?.execute(
+            "UPDATE sessions SET last_message = ?2, last_message_at = ?3 WHERE id = ?1",
+            params![id.as_str(), message, at],
+        )?;
+        Ok(changed == 1)
+    }
+
+    fn mark_seen(&self, id: &SessionId, at: Millis) -> StoreResult<bool> {
+        let changed = self.conn()?.execute(
+            "UPDATE sessions SET seen_at = ?2 WHERE id = ?1",
+            params![id.as_str(), at],
+        )?;
+        Ok(changed == 1)
     }
 }
 

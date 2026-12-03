@@ -306,7 +306,7 @@ fn owned(obj: &Map<String, Value>, key: &str) -> Option<String> {
     text(obj, key).map(str::to_string)
 }
 
-fn truncate(s: &str, max: usize) -> String {
+pub(crate) fn truncate(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
         Some((cut, _)) => format!("{}…", &s[..cut]),
         None => s.to_string(),

@@ -1,6 +1,7 @@
 //! Adapters implementing the application ports.
 
 pub mod claude_settings;
+pub mod claude_titles;
 pub mod clock;
 pub mod desktop;
 pub mod github_releases;

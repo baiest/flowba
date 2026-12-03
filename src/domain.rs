@@ -200,6 +200,65 @@ pub struct Session {
     pub started_at: Millis,
     pub last_event_at: Millis,
     pub ended_at: Option<Millis>,
+    /// What the session is about and its latest word. Written through the
+    /// dedicated `SessionStore` methods; `save` never touches it.
+    pub digest: SessionDigest,
+}
+
+/// Where a session's title came from. Ordered by priority: a title can only be
+/// replaced by one of the same or a higher source, so a name the user typed is
+/// never overwritten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TitleSource {
+    /// The first prompt, trimmed. The fallback.
+    Prompt,
+    /// Made by Flowba (opt-in).
+    Generated,
+    /// Sent by Claude Code in the hook payload (`session_title`).
+    Claude,
+    /// Typed by the user in Flowba. Pinned.
+    User,
+}
+
+impl TitleSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prompt => "prompt",
+            Self::Generated => "generated",
+            Self::Claude => "claude",
+            Self::User => "user",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "prompt" => Some(Self::Prompt),
+            "generated" => Some(Self::Generated),
+            "claude" => Some(Self::Claude),
+            "user" => Some(Self::User),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionDigest {
+    pub title: Option<String>,
+    pub title_source: Option<TitleSource>,
+    pub title_updated_at: Option<Millis>,
+    /// Claude's last message of its latest finished turn.
+    pub last_message: Option<String>,
+    pub last_message_at: Option<Millis>,
+    /// When the user last opened the session in Flowba.
+    pub seen_at: Option<Millis>,
+}
+
+impl SessionDigest {
+    /// Claude said something the user has not looked at yet.
+    pub fn has_unseen_message(&self) -> bool {
+        self.last_message_at
+            .is_some_and(|at| at > self.seen_at.unwrap_or(0))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
