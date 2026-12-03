@@ -26,6 +26,8 @@
     <string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Flowba opens Terminal to start or continue your Claude Code sessions.</string>
     <key>NSHumanReadableCopyright</key>
     <string>MIT License</string>
 </dict>

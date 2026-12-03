@@ -3,12 +3,14 @@
 //! cards keep their state and only new ones animate in. Reads no store.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use flowba::application::timeline::{EntryKind, EntryStatus, Timeline, TimelineEntry};
 use flowba::application::view::{
     SyncPlan, clock_hms, group_sessions_by_project, relative_time_es, sync_plan,
 };
 use flowba::domain::{AttentionItem, AttentionKind, Millis, Session, SessionId, SessionStatus};
+use flowba::infrastructure::terminal::{ClaudeLaunch, LaunchError, claude_command_line};
 use slint::{Model, VecModel};
 
 use crate::{AttentionRow, SidebarRow, TimelineRow};
@@ -142,9 +144,17 @@ pub fn sidebar_rows(
 
     let mut rows = Vec::new();
     for group in group_sessions_by_project(sessions) {
+        // "+" opens a new session where the project's latest one ran.
+        let cwd = group
+            .sessions
+            .iter()
+            .max_by_key(|s| s.last_event_at)
+            .map(|s| s.cwd.as_str())
+            .unwrap_or("");
         rows.push(SidebarRow {
             is_header: true,
             label: group.project.as_str().into(),
+            cwd: cwd.into(),
             ..Default::default()
         });
         for s in &group.sessions {
@@ -157,10 +167,88 @@ pub fn sidebar_rows(
                 status: s.status.as_str().into(),
                 session_id: s.id.as_str().into(),
                 pending: pending.get(&s.id).copied().unwrap_or(0),
+                cwd: Default::default(),
             });
         }
     }
     rows
+}
+
+/// What "Continuar" resumes, and whether the session still looks open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContinueTarget {
+    pub cwd: PathBuf,
+    pub launch: ClaudeLaunch,
+    /// Set when the session has not ended: resuming it opens a second
+    /// terminal on the same conversation.
+    pub open_warning: Option<String>,
+}
+
+pub fn continue_target(sessions: &[Session], selected: &str) -> Option<ContinueTarget> {
+    let s = sessions.iter().find(|s| s.id.as_str() == selected)?;
+    let open_warning = match s.status {
+        SessionStatus::Done => None,
+        status => Some(format!(
+            "Esta sesión parece seguir abierta ({}). Si la continúas, tendrás dos terminales sobre la misma conversación.",
+            status_label(status)
+        )),
+    };
+    Some(ContinueTarget {
+        cwd: PathBuf::from(&s.cwd),
+        launch: ClaudeLaunch::Resume(s.id.as_str().to_string()),
+        open_warning,
+    })
+}
+
+fn status_label(status: SessionStatus) -> &'static str {
+    match status {
+        SessionStatus::Active => "activa",
+        SessionStatus::Waiting => "en espera",
+        SessionStatus::Error => "con error",
+        SessionStatus::Done => "finalizada",
+    }
+}
+
+/// Confirmation text for "Eliminar"; `None` if the session is unknown.
+pub fn delete_warning(
+    sessions: &[Session],
+    labels: &HashMap<SessionId, String>,
+    selected: &str,
+) -> Option<String> {
+    let s = sessions.iter().find(|s| s.id.as_str() == selected)?;
+    let label = labels
+        .get(&s.id)
+        .cloned()
+        .unwrap_or_else(|| short_id(&s.id));
+    let mut text = format!(
+        "¿Eliminar «{label}» de Flowba? Se borra su timeline y sus pendientes. El historial de Claude Code no se toca: podrás retomarla con «claude --resume {}».",
+        s.id.as_str()
+    );
+    if s.status != SessionStatus::Done {
+        text.push_str(" Parece seguir abierta: si continúa, volverá a aparecer.");
+    }
+    Some(text)
+}
+
+/// Line shown under the timeline header after opening a terminal.
+pub fn launch_note(
+    cwd: &Path,
+    launch: &ClaudeLaunch,
+    result: Result<(), LaunchError>,
+) -> (String, bool) {
+    match result {
+        Ok(()) => {
+            let command = claude_command_line(launch).unwrap_or_default();
+            (
+                format!(
+                    "Terminal abierta en {} con «{command}». La sesión aparecerá aquí en vivo.",
+                    cwd.display()
+                ),
+                true,
+            )
+        }
+        Err(e) => (format!("No se pudo abrir Claude Code: {e}"), false),
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -402,6 +490,69 @@ mod tests {
         assert_eq!(rows[1].pending, 2);
         assert_eq!(rows[3].pending, 0);
         assert_eq!(rows[3].detail, "evento 3", "latest activity of the session");
+        assert_eq!(rows[0].cwd, r"C:\dev\web", "headers know where to open");
+        assert_eq!(rows[1].cwd, "");
+    }
+
+    #[test]
+    fn headers_open_new_sessions_in_the_latest_folder() {
+        let mut older = session("s-old", "api", SessionStatus::Done, T0);
+        older.cwd = r"C:\old\api".into();
+        let newer = session("s-new", "api", SessionStatus::Done, T0 + 9000);
+        let rows = sidebar_rows(&[older, newer], &Timeline::default(), &HashMap::new(), T0);
+        assert!(rows[0].is_header);
+        assert_eq!(rows[0].cwd, r"C:\dev\api");
+    }
+
+    #[test]
+    fn continuing_warns_only_while_the_session_is_open() {
+        let mut list = sessions();
+        list.push(session("s-done", "api", SessionStatus::Done, T0));
+
+        let done = continue_target(&list, "s-done").unwrap();
+        assert_eq!(done.cwd, PathBuf::from(r"C:\dev\api"));
+        assert_eq!(done.launch, ClaudeLaunch::Resume("s-done".into()));
+        assert_eq!(done.open_warning, None);
+
+        let open = continue_target(&list, "s-api").unwrap();
+        assert!(open.open_warning.unwrap().contains("activa"));
+        let failed = continue_target(&list, "s-web").unwrap();
+        assert!(failed.open_warning.unwrap().contains("con error"));
+
+        assert_eq!(continue_target(&list, ""), None);
+        assert_eq!(continue_target(&list, "nope"), None);
+    }
+
+    #[test]
+    fn delete_asks_with_the_label_and_how_to_resume() {
+        let mut list = sessions();
+        list.push(session("s-done", "api", SessionStatus::Done, T0));
+        let t = sample_timeline();
+        let labels = session_labels(&list, &t);
+
+        let done = delete_warning(&list, &labels, "s-done").unwrap();
+        assert!(done.contains("api · sesión s-done"), "{done}");
+        assert!(done.contains("claude --resume s-done"), "{done}");
+        assert!(!done.contains("abierta"), "{done}");
+
+        let open = delete_warning(&list, &labels, "s-api").unwrap();
+        assert!(open.contains("abierta"), "{open}");
+
+        assert_eq!(delete_warning(&list, &labels, "nope"), None);
+        assert_eq!(delete_warning(&list, &labels, ""), None);
+    }
+
+    #[test]
+    fn launch_notes_say_what_opened_or_why_not() {
+        let cwd = Path::new(r"C:\dev\api");
+        let (ok, fine) = launch_note(cwd, &ClaudeLaunch::Resume("abc".into()), Ok(()));
+        assert!(fine);
+        assert!(ok.contains("claude --resume abc"), "{ok}");
+        assert!(ok.contains(r"C:\dev\api"), "{ok}");
+
+        let (err, fine) = launch_note(cwd, &ClaudeLaunch::New, Err(LaunchError::ClaudeNotFound));
+        assert!(!fine);
+        assert!(err.contains("claude"), "{err}");
     }
 
     #[test]

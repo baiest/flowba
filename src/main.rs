@@ -8,11 +8,13 @@ mod gui;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Local;
+use flowba::application::forget::forget_session;
 use flowba::application::observer::EventBus;
 use flowba::application::observers::TimelineFeed;
 use flowba::application::poller::StorePoller;
@@ -24,8 +26,9 @@ use flowba::infrastructure::hook_setup::{HookSetup, HookState, shipped_hook};
 use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
 };
-use flowba::infrastructure::paths::{db_path, system_env};
+use flowba::infrastructure::paths::{db_path, no_project_dir, system_env};
 use flowba::infrastructure::sqlite::SqliteStore;
+use flowba::infrastructure::terminal::{self, ClaudeLaunch};
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::window::UserAttentionType;
 use slint::{Model, ModelRc, Timer, TimerMode, VecModel};
@@ -80,6 +83,7 @@ fn local_offset_secs() -> i32 {
 struct Screen {
     app: slint::Weak<AppWindow>,
     timeline: Arc<Mutex<Timeline>>,
+    events: Arc<dyn EventStore>,
     sessions: Arc<dyn SessionStore>,
     attention: Arc<dyn AttentionStore>,
     clock: SystemClock,
@@ -134,6 +138,117 @@ impl Screen {
             Err(e) => format!("No se pudo conectar: {e}"),
         };
         self.refresh_hook();
+    }
+
+    /// "Continuar": resumes the selected session in a new terminal. While
+    /// the session still looks open it asks first, unless `force`.
+    fn continue_session(&self, force: bool) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let sessions = match self.sessions.list() {
+            Ok(sessions) => sessions,
+            Err(e) => {
+                show_launch(
+                    &app,
+                    format!("No se pudieron leer las sesiones: {}", e.message()),
+                    false,
+                );
+                return;
+            }
+        };
+        let Some(target) = gui::continue_target(&sessions, &app.get_selected_session()) else {
+            show_launch(&app, "La sesión seleccionada ya no existe.".into(), false);
+            return;
+        };
+        if let Some(warning) = target.open_warning.filter(|_| !force) {
+            app.set_delete_warning("".into());
+            app.set_continue_warning(warning.into());
+            return;
+        }
+        app.set_continue_warning("".into());
+        let (note, ok) = gui::launch_note(
+            &target.cwd,
+            &target.launch,
+            terminal::open_claude(&target.cwd, &target.launch),
+        );
+        show_launch(&app, note, ok);
+    }
+
+    /// "+" on a project: a new Claude Code session in its folder.
+    fn new_session(&self, cwd: &Path) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let launch = ClaudeLaunch::New;
+        let (note, ok) = gui::launch_note(cwd, &launch, terminal::open_claude(cwd, &launch));
+        show_launch(&app, note, ok);
+    }
+
+    /// "Elegir carpeta…": the system folder dialog, then a new session.
+    fn new_session_pick(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let dialog = rfd::FileDialog::new().set_title("Carpeta del proyecto");
+        let picked = app
+            .window()
+            .with_winit_window(|w| dialog.clone().set_parent(w).pick_folder())
+            .unwrap_or_else(|| dialog.pick_folder());
+        if let Some(folder) = picked {
+            self.new_session(&folder);
+        }
+    }
+
+    /// "Sin proyecto": a shared folder in the user's home.
+    fn new_session_no_project(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let Some(dir) = no_project_dir(system_env) else {
+            show_launch(&app, "No se encontró tu carpeta de usuario.".into(), false);
+            return;
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            show_launch(
+                &app,
+                format!("No se pudo crear {}: {e}", dir.display()),
+                false,
+            );
+            return;
+        }
+        self.new_session(&dir);
+    }
+
+    /// "Eliminar": asks first, then forgets the selected session in the
+    /// stores and in the timeline.
+    fn delete_session(&self, confirmed: bool) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let selected = app.get_selected_session().to_string();
+        if !confirmed {
+            let sessions = self.sessions.list().unwrap_or_default();
+            let warning = gui::delete_warning(&sessions, &self.labels.borrow(), &selected);
+            app.set_continue_warning("".into());
+            app.set_delete_warning(warning.unwrap_or_default().into());
+            return;
+        }
+        app.set_delete_warning("".into());
+        let Ok(id) = SessionId::new(selected) else {
+            return;
+        };
+        match forget_session(&*self.events, &*self.sessions, &*self.attention, &id) {
+            Ok(_) => {
+                if let Ok(mut timeline) = self.timeline.lock() {
+                    timeline.forget(&id);
+                }
+                app.set_selected_session("".into());
+                show_launch(&app, "Sesión eliminada de Flowba.".into(), true);
+            }
+            Err(e) => show_launch(&app, format!("No se pudo eliminar: {}", e.message()), false),
+        }
+        self.refresh(true);
     }
 
     fn disconnect_hook(&self) {
@@ -232,6 +347,11 @@ impl Screen {
     }
 }
 
+fn show_launch(app: &AppWindow, note: String, ok: bool) {
+    app.set_launch_ok(ok);
+    app.set_launch_note(note.into());
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let app = AppWindow::new()?;
     let stores = open_stores();
@@ -253,6 +373,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let screen = Rc::new(Screen {
         app: app.as_weak(),
         timeline,
+        events: stores.events.clone(),
         sessions: stores.sessions,
         attention: stores.attention,
         clock: SystemClock,
@@ -304,10 +425,35 @@ fn main() -> Result<(), slint::PlatformError> {
         let screen = screen.clone();
         move |session_id| {
             if let Some(app) = screen.app.upgrade() {
+                if app.get_selected_session() != session_id {
+                    app.set_continue_warning("".into());
+                    app.set_delete_warning("".into());
+                }
                 app.set_selected_session(session_id);
             }
             screen.refresh(true);
         }
+    });
+
+    app.on_continue_session({
+        let screen = screen.clone();
+        move |force| screen.continue_session(force)
+    });
+    app.on_new_session({
+        let screen = screen.clone();
+        move |cwd| screen.new_session(Path::new(cwd.as_str()))
+    });
+    app.on_new_session_pick({
+        let screen = screen.clone();
+        move || screen.new_session_pick()
+    });
+    app.on_new_session_no_project({
+        let screen = screen.clone();
+        move || screen.new_session_no_project()
+    });
+    app.on_delete_session({
+        let screen = screen.clone();
+        move |confirmed| screen.delete_session(confirmed)
     });
 
     app.on_set_filter({

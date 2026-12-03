@@ -27,7 +27,9 @@ translation.
 ## 3. First launch
 - [ ] The banner *"Flowba aún no está conectado a Claude Code"* (not connected) appears.
 - [ ] Bottom left: *Sin conectar* (not connected) and the right `Flowba v<version>`.
-- [ ] Empty timeline, no errors; the status strip says `en vivo · SQLite` (live).
+- [ ] The *Bienvenido a Flowba* (welcome) card explains how to start; its first
+      step turns into a check once connected. No errors; the status strip says
+      `en vivo · SQLite` (live).
 
 ## 4. Connect
 - [ ] **Conectar** (*Connect*) → the banner disappears and the bottom left
@@ -61,14 +63,41 @@ Start a **new** Claude Code session in the test project.
 - [ ] **Marcar atendido** (mark as handled) removes it, and it stays gone after
       restarting Flowba.
 
-## 7. Persistence and robustness
+## 7. Continue and new sessions
+- [ ] Select a **finished** session → **▶ Continuar** (continue) opens a terminal
+      in its folder with `claude --resume <id>`, and the conversation continues.
+- [ ] The resumed session's new events show up in Flowba.
+- [ ] Select a session that is **still open** → **▶ Continuar** shows a warning;
+      *Cancelar* (cancel) closes it, *Continuar igual* (continue anyway) opens
+      the terminal.
+- [ ] Hovering the **+** next to a project shows *+ Nueva sesión* (new session);
+      clicking it opens `claude` in that project's folder.
+- [ ] Sidebar **+ Nueva sesión** → *Elegir carpeta…* (choose folder) opens the
+      system dialog; choosing a folder opens `claude` there, cancelling does
+      nothing.
+- [ ] Sidebar **+ Nueva sesión** → *Sin proyecto* (no project) creates
+      `~/Flowba/Sin proyecto` and opens `claude` there; those sessions are
+      grouped under *Sin proyecto*.
+- [ ] The welcome card's buttons do the same.
+- [ ] **Eliminar** (delete) on a finished session asks first; *Cancelar* keeps
+      it, *Eliminar* removes it from the sidebar, the timeline and the inbox,
+      and it stays gone after restarting Flowba.
+- [ ] After deleting, `claude --resume <id>` in a terminal still resumes it
+      (and it shows up in Flowba again).
+- [ ] Folders with spaces in their name work.
+- [ ] macOS: the first time, macOS asks to let Flowba control Terminal; after
+      allowing it, the terminal opens.
+- [ ] Without Claude Code installed (or not on `PATH`), Flowba shows a red note
+      saying `claude` was not found (Windows).
+
+## 8. Persistence and robustness
 - [ ] Close and reopen Flowba: the history is still there.
 - [ ] With Flowba **closed**, use Claude Code: it works normally, and the events
       show up when you open Flowba.
 - [ ] Two sessions at once in different projects are shown separately.
 - [ ] Flowba never prints anything into Claude Code's terminal.
 
-## 8. Disconnect and uninstall
+## 9. Disconnect and uninstall
 - [ ] **Desconectar** (*Disconnect*) → the banner returns; `settings.json` is
       as before (only Flowba's entries removed) and there is a backup.
 - [ ] **Conectar** again works.
@@ -76,7 +105,7 @@ Start a **new** Claude Code session in the test project.
       hooks in `settings.json`.
 - [ ] macOS: Disconnect + moving the app to the Trash leaves `settings.json` clean.
 
-## 9. Upgrade (from the second beta on)
+## 10. Upgrade (from the second beta on)
 - [ ] Installing the new version over the old one keeps the history.
 - [ ] Flowba shows *"El hook instalado es de otra versión"* (hook from another
       version); **Actualizar** (*Update*) brings it back to connected.

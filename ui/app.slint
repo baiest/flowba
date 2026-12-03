@@ -15,6 +15,8 @@ export struct SidebarRow {
     session-id: string,
     // Unattended inbox items of this session.
     pending: int,
+    // Headers: folder where "+" opens a new Claude Code session.
+    cwd: string,
 }
 
 // origin: "observed" (seen via hooks) | "declared" (stated by Claude)
@@ -205,11 +207,14 @@ component SectionLabel inherits Text {
 
 component PrimaryButton inherits Rectangle {
     in property <string> text;
+    // Destructive action: red instead of green.
+    in property <bool> danger;
     callback clicked();
     border-radius: 6px;
-    background: touch.pressed ? Theme.primary-container.darker(0.15)
-        : touch.has-hover ? Theme.primary
-        : Theme.primary-container;
+    property <color> base: danger ? Theme.error : Theme.primary-container;
+    background: touch.pressed ? base.darker(0.15)
+        : touch.has-hover ? base.brighter(0.1)
+        : base;
     animate background { duration: Theme.fast; }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -222,9 +227,38 @@ component PrimaryButton inherits Rectangle {
         padding-bottom: 5px;
         Text {
             text: root.text;
-            color: Theme.on-primary-container;
+            color: root.danger ? #690005 : Theme.on-primary-container;
             font-size: 12px;
             font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component GhostButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.outline-variant;
+    background: touch.pressed ? Theme.container-highest
+        : touch.has-hover ? Theme.container-high
+        : transparent;
+    animate background { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        Text {
+            text: root.text;
+            color: Theme.on-surface;
+            font-size: 12px;
+            font-weight: 500;
             vertical-alignment: center;
         }
     }
@@ -300,10 +334,99 @@ component AllSessionsEntry inherits Rectangle {
     }
 }
 
+component MenuItem inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    callback clicked();
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.container-high : transparent;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        padding: 8px;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: Theme.on-surface;
+            font-size: 12px;
+            font-weight: 500;
+        }
+        Text {
+            text: root.detail;
+            color: Theme.outline;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// "+ Nueva sesión" with a small menu: pick a folder or start without one.
+component NewSessionEntry inherits Rectangle {
+    callback pick-folder();
+    callback no-project();
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.container : transparent;
+    animate background { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { menu.show(); }
+    }
+    HorizontalLayout {
+        padding: 8px;
+        spacing: 8px;
+        Text {
+            text: "+";
+            color: Theme.primary;
+            font-size: 16px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            text: "Nueva sesión";
+            color: touch.has-hover ? Theme.on-surface : Theme.on-surface-variant;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+    }
+    menu := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: root.width;
+        Rectangle {
+            background: Theme.container;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.outline-variant;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #0008;
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                MenuItem {
+                    title: "Elegir carpeta…";
+                    detail: "Abre Claude Code en un proyecto.";
+                    clicked => { menu.close(); root.pick-folder(); }
+                }
+                MenuItem {
+                    title: "Sin proyecto";
+                    detail: "En ~/Flowba/Sin proyecto, para preguntas sueltas.";
+                    clicked => { menu.close(); root.no-project(); }
+                }
+            }
+        }
+    }
+}
+
 component SidebarEntry inherits Rectangle {
     in property <SidebarRow> entry;
     in property <bool> selected;
     callback clicked();
+    // Header "+": new Claude Code session in the project's folder.
+    callback new-session();
 
     border-radius: 6px;
     background: entry.is-header ? transparent
@@ -319,11 +442,40 @@ component SidebarEntry inherits Rectangle {
     }
 
     VerticalLayout {
-    if entry.is-header: VerticalLayout {
+    if entry.is-header: HorizontalLayout {
         padding-left: 8px;
-        padding-top: 14px;
-        padding-bottom: 4px;
-        SectionLabel { text: entry.label; }
+        padding-right: 2px;
+        padding-top: 10px;
+        padding-bottom: 2px;
+        spacing: 6px;
+        SectionLabel {
+            text: entry.label;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if entry.cwd != "": Rectangle {
+            border-radius: 4px;
+            background: plus-touch.has-hover ? Theme.container-high : transparent;
+            animate background { duration: Theme.fast; }
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                padding-top: 1px;
+                padding-bottom: 1px;
+                Text {
+                    text: plus-touch.has-hover ? "+ Nueva sesión" : "+";
+                    color: plus-touch.has-hover ? Theme.primary : Theme.outline;
+                    font-size: plus-touch.has-hover ? 11px : 14px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+            plus-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.new-session(); }
+            }
+        }
     }
 
     if !entry.is-header: HorizontalLayout {
@@ -755,6 +907,118 @@ component ConnectionFooter inherits Rectangle {
     }
 }
 
+// ---------- First run ----------
+
+component WelcomeStep inherits HorizontalLayout {
+    in property <string> number;
+    in property <string> title;
+    in property <string> body;
+    in property <string> code;
+    spacing: 12px;
+    Rectangle {
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        background: Theme.primary.transparentize(0.85);
+        border-width: 1px;
+        border-color: Theme.primary.transparentize(0.6);
+        Text {
+            text: root.number;
+            color: Theme.primary;
+            font-family: Theme.mono;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 4px;
+        Text {
+            text: root.title;
+            color: Theme.on-surface;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        Text {
+            text: root.body;
+            color: Theme.on-surface-variant;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if root.code != "": HorizontalLayout {
+            alignment: start;
+            DetailBox { label: ""; value: root.code; tone: Theme.primary; }
+        }
+    }
+}
+
+// Shown until the first Claude Code session reaches Flowba.
+component WelcomeCard inherits Rectangle {
+    in property <bool> connected;
+    callback pick-folder();
+    callback no-project();
+    background: Theme.surface-low;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.outline-variant;
+    VerticalLayout {
+        padding: 24px;
+        spacing: 18px;
+        VerticalLayout {
+            spacing: 6px;
+            Text {
+                text: "Bienvenido a Flowba";
+                color: Theme.on-surface;
+                font-size: 18px;
+                font-weight: 600;
+            }
+            Text {
+                text: "Flowba sigue en vivo las sesiones de Claude Code: qué herramientas usa, qué comandos corre y cuándo te necesita. Aún no ha llegado ninguna.";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+        WelcomeStep {
+            number: root.connected ? "✓" : "1";
+            title: root.connected ? "Flowba está conectado a Claude Code" : "Conecta Flowba a Claude Code";
+            body: root.connected ? "Las sesiones nuevas se registrarán solas."
+                : "Pulsa «Conectar» en el aviso de arriba. Solo se añaden los hooks de Flowba a tu configuración.";
+            code: "";
+        }
+        VerticalLayout {
+            spacing: 10px;
+            WelcomeStep {
+                number: "2";
+                title: "Abre una sesión de Claude Code";
+                body: "En la carpeta de un proyecto, o sin proyecto para preguntas sueltas. También puedes ejecutar «claude» en cualquier terminal.";
+                code: "";
+            }
+            HorizontalLayout {
+                padding-left: 34px;
+                spacing: 8px;
+                alignment: start;
+                PrimaryButton {
+                    text: "Elegir carpeta…";
+                    clicked => { root.pick-folder(); }
+                }
+                GhostButton {
+                    text: "Sin proyecto";
+                    clicked => { root.no-project(); }
+                }
+            }
+        }
+        WelcomeStep {
+            number: "3";
+            title: "Síguela desde aquí";
+            body: "La sesión aparece en la barra lateral al instante. Selecciónala para ver qué hace, «▶ Continuar» para retomarla o «Eliminar» para quitarla de Flowba.";
+            code: "";
+        }
+    }
+}
+
 // ---------- Main window ----------
 
 export component AppWindow inherits Window {
@@ -786,8 +1050,24 @@ export component AppWindow inherits Window {
     // "connected" | "missing" | "outdated" | "error"
     in property <string> hook-state: "connected";
     in property <string> hook-detail;
+    // Non-empty: the selected session still looks open; asks to confirm.
+    in-out property <string> continue-warning;
+    // Result of the last terminal launch.
+    in-out property <string> launch-note;
+    in property <bool> launch-ok: true;
+    // Non-empty: asks to confirm deleting the selected session.
+    in-out property <string> delete-warning;
 
     callback select-session(string);
+    // force: resume even if the session still looks open.
+    callback continue-session(bool);
+    // Opens a new Claude Code session in this folder.
+    callback new-session(string);
+    // New session in a folder chosen in a dialog, or without a project.
+    callback new-session-pick();
+    callback new-session-no-project();
+    // confirmed: false asks first, true deletes.
+    callback delete-session(bool);
     callback connect-hook();
     callback disconnect-hook();
     callback set-filter(string);
@@ -837,6 +1117,10 @@ export component AppWindow inherits Window {
                         total: root.total-sessions;
                         clicked => { root.select-session(""); }
                     }
+                    NewSessionEntry {
+                        pick-folder => { root.new-session-pick(); }
+                        no-project => { root.new-session-no-project(); }
+                    }
                     ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {
@@ -846,6 +1130,7 @@ export component AppWindow inherits Window {
                                 entry: row;
                                 selected: !row.is-header && row.session-id == root.selected-session;
                                 clicked => { root.select-session(row.session-id); }
+                                new-session => { root.new-session(row.cwd); }
                             }
                         }
                     }
@@ -915,6 +1200,20 @@ export component AppWindow inherits Window {
                     alignment: center;
                     Pill { label: root.timeline.length + " eventos"; }
                 }
+                if root.selected-session != "": VerticalLayout {
+                    alignment: center;
+                    PrimaryButton {
+                        text: "▶ Continuar";
+                        clicked => { root.continue-session(false); }
+                    }
+                }
+                if root.selected-session != "": VerticalLayout {
+                    alignment: center;
+                    GhostButton {
+                        text: "Eliminar";
+                        clicked => { root.delete-session(false); }
+                    }
+                }
                 Rectangle { horizontal-stretch: 1; }
                 HorizontalLayout {
                     spacing: 6px;
@@ -925,7 +1224,102 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if root.timeline.length == 0: Text {
+            if root.continue-warning != "": Rectangle {
+                background: Theme.tertiary.transparentize(0.9);
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.tertiary.transparentize(0.6);
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    Text {
+                        text: root.continue-warning;
+                        color: Theme.on-surface;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        GhostButton {
+                            text: "Cancelar";
+                            clicked => { root.continue-warning = ""; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        PrimaryButton {
+                            text: "Continuar igual";
+                            clicked => { root.continue-session(true); }
+                        }
+                    }
+                }
+            }
+
+            if root.delete-warning != "": Rectangle {
+                background: Theme.error.transparentize(0.9);
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.error.transparentize(0.6);
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    Text {
+                        text: root.delete-warning;
+                        color: Theme.on-surface;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        GhostButton {
+                            text: "Cancelar";
+                            clicked => { root.delete-warning = ""; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        PrimaryButton {
+                            text: "Eliminar";
+                            danger: true;
+                            clicked => { root.delete-session(true); }
+                        }
+                    }
+                }
+            }
+
+            if root.launch-note != "": HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.launch-note;
+                    color: root.launch-ok ? Theme.on-surface-variant : Theme.error;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "×";
+                    font-size: 14px;
+                    color: close-note.has-hover ? Theme.on-surface : Theme.outline;
+                    vertical-alignment: center;
+                    close-note := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.launch-note = ""; }
+                    }
+                }
+            }
+
+            if root.total-sessions == 0: WelcomeCard {
+                connected: root.hook-state == "connected";
+                pick-folder => { root.new-session-pick(); }
+                no-project => { root.new-session-no-project(); }
+            }
+
+            if root.total-sessions > 0 && root.timeline.length == 0: Text {
                 text: "No hay eventos para este filtro.";
                 color: Theme.outline;
             }

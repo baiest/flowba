@@ -1,5 +1,6 @@
 //! Use cases and the ports they depend on. Knows nothing about SQLite or Slint.
 
+pub mod forget;
 pub mod ingest;
 pub mod normalize;
 pub mod observer;

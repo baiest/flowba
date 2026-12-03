@@ -238,6 +238,14 @@ impl EventStore for SqliteStore {
         let rows = stmt.query_map(params![session.as_str(), limit], event_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+
+    fn delete_session(&self, session: &SessionId) -> StoreResult<usize> {
+        // AUTOINCREMENT: ids of deleted rows are never handed out again.
+        Ok(self.conn()?.execute(
+            "DELETE FROM events WHERE session_id = ?1",
+            params![session.as_str()],
+        )?)
+    }
 }
 
 fn session_from_row(row: &Row<'_>) -> rusqlite::Result<Session> {
@@ -295,6 +303,13 @@ impl SessionStore for SqliteStore {
         ))?;
         let rows = stmt.query_map([], session_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn delete(&self, id: &SessionId) -> StoreResult<bool> {
+        let removed = self
+            .conn()?
+            .execute("DELETE FROM sessions WHERE id = ?1", params![id.as_str()])?;
+        Ok(removed == 1)
     }
 }
 
@@ -360,6 +375,13 @@ impl AttentionStore for SqliteStore {
         Ok(self.conn()?.execute(
             "UPDATE attention SET resolved_at = ?2 WHERE session_id = ?1 AND resolved_at IS NULL",
             params![session.as_str(), at],
+        )?)
+    }
+
+    fn delete_session(&self, session: &SessionId) -> StoreResult<usize> {
+        Ok(self.conn()?.execute(
+            "DELETE FROM attention WHERE session_id = ?1",
+            params![session.as_str()],
         )?)
     }
 }

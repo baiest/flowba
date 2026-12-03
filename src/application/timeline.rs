@@ -128,6 +128,51 @@ impl Timeline {
         self.titles.get(id).map(String::as_str)
     }
 
+    /// Drops everything about one session (after it was deleted) and
+    /// re-indexes the rest; returns whether anything was removed.
+    pub fn forget(&mut self, session: &SessionId) -> bool {
+        let mut next = 0;
+        let new_index: Vec<Option<usize>> = self
+            .entries
+            .iter()
+            .map(|e| {
+                (&e.session_id != session).then(|| {
+                    next += 1;
+                    next - 1
+                })
+            })
+            .collect();
+        let had_title = self.titles.remove(session).is_some();
+        if next == self.entries.len() && !had_title {
+            return false;
+        }
+        let moved = |i: usize| new_index.get(i).copied().flatten();
+
+        self.entries.retain(|e| &e.session_id != session);
+        self.by_tool_use = std::mem::take(&mut self.by_tool_use)
+            .into_iter()
+            .filter_map(|(k, i)| moved(i).map(|n| (k, n)))
+            .collect();
+        self.pending = std::mem::take(&mut self.pending)
+            .into_iter()
+            .filter_map(|(i, v)| moved(i).map(|n| (n, v)))
+            .collect();
+        self.family_of = std::mem::take(&mut self.family_of)
+            .into_iter()
+            .filter_map(|(i, v)| moved(i).map(|n| (n, v)))
+            .collect();
+        self.last_of_session.remove(session);
+        self.last_of_session = std::mem::take(&mut self.last_of_session)
+            .into_iter()
+            .filter_map(|(s, i)| moved(i).map(|n| (s, n)))
+            .collect();
+        self.waiting.remove(session);
+        for list in self.waiting.values_mut() {
+            *list = list.iter().filter_map(|&i| moved(i)).collect();
+        }
+        true
+    }
+
     /// Applies one event; returns whether anything visible changed.
     pub fn apply(&mut self, event: &Event) -> bool {
         let d = &event.data;

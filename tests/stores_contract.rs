@@ -5,6 +5,7 @@ mod common;
 
 use std::sync::Arc;
 
+use flowba::application::forget::forget_session;
 use flowba::application::normalize::normalize;
 use flowba::application::ports::{AppendOutcome, AttentionStore, EventStore, SessionStore};
 use flowba::domain::{
@@ -99,6 +100,21 @@ fn event_store_contract(store: Arc<dyn EventStore>) {
         panic!()
     };
     assert_eq!(store.since(all[2].id, 10).unwrap()[0].data, o.data);
+
+    // delete_session removes only that session's events
+    assert_eq!(store.delete_session(&sid("s1")).unwrap(), 2);
+    assert!(store.by_session(&sid("s1")).unwrap().is_empty());
+    assert_eq!(store.since(EventId(0), 100).unwrap().len(), 2);
+    assert_eq!(store.delete_session(&sid("s1")).unwrap(), 0);
+
+    // new ids keep growing, and a forgotten event can be stored again
+    let AppendOutcome::Inserted(again) = store
+        .append(&ev(&common::pre_bash("s1", "t1", "ls"), T0))
+        .unwrap()
+    else {
+        panic!("a deleted event is no longer a duplicate")
+    };
+    assert!(again.id > o.id);
 }
 
 // ---------- SessionStore contract ----------
@@ -143,6 +159,12 @@ fn session_store_contract(store: Arc<dyn SessionStore>) {
         .map(|s| s.id.as_str().to_string())
         .collect();
     assert_eq!(ids, ["s2", "s1", "s3"]);
+
+    // delete
+    assert!(store.delete(&sid("s1")).unwrap());
+    assert!(!store.delete(&sid("s1")).unwrap(), "already gone");
+    assert!(store.get(&sid("s1")).unwrap().is_none());
+    assert_eq!(store.list().unwrap().len(), 2);
 }
 
 // ---------- AttentionStore contract ----------
@@ -205,6 +227,43 @@ fn attention_store_contract(store: Arc<dyn AttentionStore>) {
             .collect::<Vec<_>>(),
         vec![c]
     );
+
+    // delete_session drops resolved and pending items of that session only
+    assert_eq!(store.delete_session(&sid("s1")).unwrap(), 2);
+    assert_eq!(store.delete_session(&sid("s2")).unwrap(), 1);
+    assert!(store.pending().unwrap().is_empty());
+    let d = store
+        .raise(&attention("s3", AttentionKind::Input, T0 + 30))
+        .unwrap();
+    assert!(d > c, "ids are not reused");
+}
+
+// ---------- Forgetting a session ----------
+
+fn forget_contract(
+    events: Arc<dyn EventStore>,
+    sessions: Arc<dyn SessionStore>,
+    attention_store: Arc<dyn AttentionStore>,
+) {
+    for (s, t) in [("s1", "t1"), ("s2", "t2")] {
+        events
+            .append(&ev(&common::pre_bash(s, t, "ls"), T0))
+            .unwrap();
+        sessions.save(&session(s, T0, SessionStatus::Done)).unwrap();
+        attention_store
+            .raise(&attention(s, AttentionKind::Permission, T0))
+            .unwrap();
+    }
+
+    let forgotten = forget_session(&*events, &*sessions, &*attention_store, &sid("s1")).unwrap();
+    assert_eq!(forgotten.events, 1);
+    assert_eq!(forgotten.attention, 1);
+
+    assert!(sessions.get(&sid("s1")).unwrap().is_none());
+    assert!(events.by_session(&sid("s1")).unwrap().is_empty());
+    assert_eq!(attention_store.pending().unwrap().len(), 1);
+    assert!(sessions.get(&sid("s2")).unwrap().is_some(), "others stay");
+    assert_eq!(events.by_session(&sid("s2")).unwrap().len(), 1);
 }
 
 // ---------- Run contracts against every backend ----------
@@ -222,6 +281,21 @@ fn memory_session_store() {
 #[test]
 fn memory_attention_store() {
     attention_store_contract(Arc::new(InMemoryAttentionStore::default()));
+}
+
+#[test]
+fn memory_forget_session() {
+    forget_contract(
+        Arc::new(InMemoryEventStore::default()),
+        Arc::new(InMemorySessionStore::default()),
+        Arc::new(InMemoryAttentionStore::default()),
+    );
+}
+
+#[test]
+fn sqlite_forget_session() {
+    let db = Arc::new(SqliteStore::open_in_memory().unwrap());
+    forget_contract(db.clone(), db.clone(), db);
 }
 
 #[test]

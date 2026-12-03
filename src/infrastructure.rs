@@ -6,3 +6,4 @@ pub mod hook_setup;
 pub mod memory;
 pub mod paths;
 pub mod sqlite;
+pub mod terminal;

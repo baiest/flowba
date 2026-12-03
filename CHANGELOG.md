@@ -6,6 +6,26 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 
 ## [Unreleased]
 
+## [0.0.1-beta.2] - 2026-12-03
+
+### Added
+- **▶ Continuar** (Continue) above the timeline of a selected session: opens a
+  terminal in the session's folder running `claude --resume <id>`. If the
+  session still looks open, Flowba asks first, so you don't end up with two
+  terminals on the same conversation.
+- **+ Nueva sesión** (new session) in the sidebar: pick a folder in the system
+  dialog, or start **Sin proyecto** (without a project) in
+  `~/Flowba/Sin proyecto`. The **+** next to each project opens a new session
+  in that project's folder.
+- **Eliminar** (delete) a session from Flowba, after confirming: removes its
+  timeline and inbox items. Claude Code's own history is kept, so it can still
+  be resumed with `claude --resume`.
+- Welcome screen when there are no sessions yet, with buttons to open the
+  first one.
+
+Terminals open with `cmd` on Windows and Terminal.app on macOS (macOS asks
+once for permission to control Terminal).
+
 ## [0.0.1-beta.1] - 2026-12-03
 
 First public beta.
