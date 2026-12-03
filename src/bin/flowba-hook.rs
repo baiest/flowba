@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 use flowba::application::ingest::{IngestHookEvent, IngestOutcome};
 use flowba::application::observer::EventBus;
-use flowba::application::observers::{AttentionDetector, BlockDetector, SessionTracker};
+use flowba::application::observers::{
+    AttentionDetector, BlockDetector, DigestRecorder, SessionTracker,
+};
 use flowba::application::ports::Clock;
 use flowba::infrastructure::claude_settings::HOOK_EVENTS;
 use flowba::infrastructure::clock::SystemClock;
@@ -92,6 +94,7 @@ fn ingest_stdin(dir: &Path) -> Result<(), String> {
     );
     let mut bus = EventBus::new();
     bus.subscribe(Arc::new(SessionTracker::new(store.clone())));
+    bus.subscribe(Arc::new(DigestRecorder::new(store.clone())));
     bus.subscribe(Arc::new(AttentionDetector::new(store.clone())));
     bus.subscribe(Arc::new(BlockDetector::new(store.clone(), store.clone())));
     let ingest = IngestHookEvent::new(store, Arc::new(SystemClock), bus);

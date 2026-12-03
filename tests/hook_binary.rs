@@ -61,6 +61,26 @@ fn hook_stores_events_sessions_and_attention() {
 }
 
 #[test]
+fn hook_keeps_the_title_and_the_final_message() {
+    let dir = tempfile::tempdir().unwrap();
+    for raw in [
+        common::session_start("dg"),
+        common::prompt_titled("dg", "arregla el login", "Login roto"),
+        common::stop_with_message("dg", "Quedó arreglado."),
+    ] {
+        assert_silent_success(&run_hook(dir.path(), &raw));
+    }
+
+    let db = SqliteStore::open(dir.path().join("flowba.db")).unwrap();
+    let session = db.get(&SessionId::new("dg").unwrap()).unwrap().unwrap();
+    assert_eq!(session.digest.title.as_deref(), Some("Login roto"));
+    assert_eq!(
+        session.digest.last_message.as_deref(),
+        Some("Quedó arreglado.")
+    );
+}
+
+#[test]
 fn duplicate_delivery_is_stored_once() {
     let dir = tempfile::tempdir().unwrap();
     let raw = common::pre_bash("e2e", "t1", "ls");
