@@ -15,6 +15,8 @@ export struct SidebarRow {
     session-id: string,
     // Unattended inbox items of this session.
     pending: int,
+    // Headers: folder where "+" opens a new Claude Code session.
+    cwd: string,
 }
 
 // origin: "observed" (seen via hooks) | "declared" (stated by Claude)
@@ -230,6 +232,35 @@ component PrimaryButton inherits Rectangle {
     }
 }
 
+component GhostButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.outline-variant;
+    background: touch.pressed ? Theme.container-highest
+        : touch.has-hover ? Theme.container-high
+        : transparent;
+    animate background { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        Text {
+            text: root.text;
+            color: Theme.on-surface;
+            font-size: 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+}
+
 component Chip inherits Rectangle {
     in property <string> label;
     in property <bool> active;
@@ -304,6 +335,8 @@ component SidebarEntry inherits Rectangle {
     in property <SidebarRow> entry;
     in property <bool> selected;
     callback clicked();
+    // Header "+": new Claude Code session in the project's folder.
+    callback new-session();
 
     border-radius: 6px;
     background: entry.is-header ? transparent
@@ -319,11 +352,40 @@ component SidebarEntry inherits Rectangle {
     }
 
     VerticalLayout {
-    if entry.is-header: VerticalLayout {
+    if entry.is-header: HorizontalLayout {
         padding-left: 8px;
-        padding-top: 14px;
-        padding-bottom: 4px;
-        SectionLabel { text: entry.label; }
+        padding-right: 2px;
+        padding-top: 10px;
+        padding-bottom: 2px;
+        spacing: 6px;
+        SectionLabel {
+            text: entry.label;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if entry.cwd != "": Rectangle {
+            border-radius: 4px;
+            background: plus-touch.has-hover ? Theme.container-high : transparent;
+            animate background { duration: Theme.fast; }
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                padding-top: 1px;
+                padding-bottom: 1px;
+                Text {
+                    text: plus-touch.has-hover ? "+ Nueva sesión" : "+";
+                    color: plus-touch.has-hover ? Theme.primary : Theme.outline;
+                    font-size: plus-touch.has-hover ? 11px : 14px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+            plus-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.new-session(); }
+            }
+        }
     }
 
     if !entry.is-header: HorizontalLayout {
@@ -755,6 +817,100 @@ component ConnectionFooter inherits Rectangle {
     }
 }
 
+// ---------- First run ----------
+
+component WelcomeStep inherits HorizontalLayout {
+    in property <string> number;
+    in property <string> title;
+    in property <string> body;
+    in property <string> code;
+    spacing: 12px;
+    Rectangle {
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        background: Theme.primary.transparentize(0.85);
+        border-width: 1px;
+        border-color: Theme.primary.transparentize(0.6);
+        Text {
+            text: root.number;
+            color: Theme.primary;
+            font-family: Theme.mono;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 4px;
+        Text {
+            text: root.title;
+            color: Theme.on-surface;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        Text {
+            text: root.body;
+            color: Theme.on-surface-variant;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if root.code != "": HorizontalLayout {
+            alignment: start;
+            DetailBox { label: ""; value: root.code; tone: Theme.primary; }
+        }
+    }
+}
+
+// Shown until the first Claude Code session reaches Flowba.
+component WelcomeCard inherits Rectangle {
+    in property <bool> connected;
+    background: Theme.surface-low;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.outline-variant;
+    VerticalLayout {
+        padding: 24px;
+        spacing: 18px;
+        VerticalLayout {
+            spacing: 6px;
+            Text {
+                text: "Bienvenido a Flowba";
+                color: Theme.on-surface;
+                font-size: 18px;
+                font-weight: 600;
+            }
+            Text {
+                text: "Flowba sigue en vivo las sesiones de Claude Code: qué herramientas usa, qué comandos corre y cuándo te necesita. Aún no ha llegado ninguna.";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+        WelcomeStep {
+            number: root.connected ? "✓" : "1";
+            title: root.connected ? "Flowba está conectado a Claude Code" : "Conecta Flowba a Claude Code";
+            body: root.connected ? "Las sesiones nuevas se registrarán solas."
+                : "Pulsa «Conectar» en el aviso de arriba. Solo se añaden los hooks de Flowba a tu configuración.";
+            code: "";
+        }
+        WelcomeStep {
+            number: "2";
+            title: "Abre Claude Code en un proyecto";
+            body: "En una terminal, entra en la carpeta de tu proyecto y ejecuta:";
+            code: "claude";
+        }
+        WelcomeStep {
+            number: "3";
+            title: "Síguela desde aquí";
+            body: "La sesión aparece en la barra lateral al instante. Selecciónala y usa «▶ Continuar» para retomarla más tarde, o «+» junto al proyecto para abrir otra.";
+            code: "";
+        }
+    }
+}
+
 // ---------- Main window ----------
 
 export component AppWindow inherits Window {
@@ -786,8 +942,17 @@ export component AppWindow inherits Window {
     // "connected" | "missing" | "outdated" | "error"
     in property <string> hook-state: "connected";
     in property <string> hook-detail;
+    // Non-empty: the selected session still looks open; asks to confirm.
+    in-out property <string> continue-warning;
+    // Result of the last terminal launch.
+    in-out property <string> launch-note;
+    in property <bool> launch-ok: true;
 
     callback select-session(string);
+    // force: resume even if the session still looks open.
+    callback continue-session(bool);
+    // Opens a new Claude Code session in this folder.
+    callback new-session(string);
     callback connect-hook();
     callback disconnect-hook();
     callback set-filter(string);
@@ -846,6 +1011,7 @@ export component AppWindow inherits Window {
                                 entry: row;
                                 selected: !row.is-header && row.session-id == root.selected-session;
                                 clicked => { root.select-session(row.session-id); }
+                                new-session => { root.new-session(row.cwd); }
                             }
                         }
                     }
@@ -915,6 +1081,13 @@ export component AppWindow inherits Window {
                     alignment: center;
                     Pill { label: root.timeline.length + " eventos"; }
                 }
+                if root.selected-session != "": VerticalLayout {
+                    alignment: center;
+                    PrimaryButton {
+                        text: "▶ Continuar";
+                        clicked => { root.continue-session(false); }
+                    }
+                }
                 Rectangle { horizontal-stretch: 1; }
                 HorizontalLayout {
                     spacing: 6px;
@@ -925,7 +1098,66 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if root.timeline.length == 0: Text {
+            if root.continue-warning != "": Rectangle {
+                background: Theme.tertiary.transparentize(0.9);
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.tertiary.transparentize(0.6);
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    Text {
+                        text: root.continue-warning;
+                        color: Theme.on-surface;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        GhostButton {
+                            text: "Cancelar";
+                            clicked => { root.continue-warning = ""; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        PrimaryButton {
+                            text: "Continuar igual";
+                            clicked => { root.continue-session(true); }
+                        }
+                    }
+                }
+            }
+
+            if root.launch-note != "": HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.launch-note;
+                    color: root.launch-ok ? Theme.on-surface-variant : Theme.error;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "×";
+                    font-size: 14px;
+                    color: close-note.has-hover ? Theme.on-surface : Theme.outline;
+                    vertical-alignment: center;
+                    close-note := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.launch-note = ""; }
+                    }
+                }
+            }
+
+            if root.total-sessions == 0: WelcomeCard {
+                connected: root.hook-state == "connected";
+            }
+
+            if root.total-sessions > 0 && root.timeline.length == 0: Text {
                 text: "No hay eventos para este filtro.";
                 color: Theme.outline;
             }

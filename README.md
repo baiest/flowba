@@ -14,10 +14,12 @@ what each agent is doing, in which project, and what it needs from you.
   is kept apart from what it **said it would do** (declared plans).
 - **Attention inbox**: permission requests, waits and blocks stay pending
   until you deal with them.
+- **Continue or start sessions**: resume any session in a terminal
+  (`claude --resume`) or open a new one in a project's folder.
 - **Local and private**: reads Claude Code's official hooks and stores
   everything in SQLite on your machine. No servers, no account, no telemetry.
 
-> Status: **beta** (`0.0.1-beta.1`). Windows 10/11 and macOS 11+.
+> Status: **beta** (`0.0.1-beta.2`). Windows 10/11 and macOS 11+.
 > The interface is in Spanish for now.
 
 ## Install

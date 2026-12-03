@@ -8,6 +8,7 @@ mod gui;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,6 +27,7 @@ use flowba::infrastructure::memory::{
 };
 use flowba::infrastructure::paths::{db_path, system_env};
 use flowba::infrastructure::sqlite::SqliteStore;
+use flowba::infrastructure::terminal::{self, ClaudeLaunch};
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::window::UserAttentionType;
 use slint::{Model, ModelRc, Timer, TimerMode, VecModel};
@@ -136,6 +138,51 @@ impl Screen {
         self.refresh_hook();
     }
 
+    /// "Continuar": resumes the selected session in a new terminal. While
+    /// the session still looks open it asks first, unless `force`.
+    fn continue_session(&self, force: bool) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let sessions = match self.sessions.list() {
+            Ok(sessions) => sessions,
+            Err(e) => {
+                show_launch(
+                    &app,
+                    format!("No se pudieron leer las sesiones: {}", e.message()),
+                    false,
+                );
+                return;
+            }
+        };
+        let Some(target) = gui::continue_target(&sessions, &app.get_selected_session()) else {
+            show_launch(&app, "La sesión seleccionada ya no existe.".into(), false);
+            return;
+        };
+        if let Some(warning) = target.open_warning.filter(|_| !force) {
+            app.set_continue_warning(warning.into());
+            return;
+        }
+        app.set_continue_warning("".into());
+        let (note, ok) = gui::launch_note(
+            &target.cwd,
+            &target.launch,
+            terminal::open_claude(&target.cwd, &target.launch),
+        );
+        show_launch(&app, note, ok);
+    }
+
+    /// "+" on a project: a new Claude Code session in its folder.
+    fn new_session(&self, cwd: &str) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let cwd = Path::new(cwd);
+        let launch = ClaudeLaunch::New;
+        let (note, ok) = gui::launch_note(cwd, &launch, terminal::open_claude(cwd, &launch));
+        show_launch(&app, note, ok);
+    }
+
     fn disconnect_hook(&self) {
         let Some(hook) = &self.hook else {
             return;
@@ -232,6 +279,11 @@ impl Screen {
     }
 }
 
+fn show_launch(app: &AppWindow, note: String, ok: bool) {
+    app.set_launch_ok(ok);
+    app.set_launch_note(note.into());
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let app = AppWindow::new()?;
     let stores = open_stores();
@@ -304,10 +356,22 @@ fn main() -> Result<(), slint::PlatformError> {
         let screen = screen.clone();
         move |session_id| {
             if let Some(app) = screen.app.upgrade() {
+                if app.get_selected_session() != session_id {
+                    app.set_continue_warning("".into());
+                }
                 app.set_selected_session(session_id);
             }
             screen.refresh(true);
         }
+    });
+
+    app.on_continue_session({
+        let screen = screen.clone();
+        move |force| screen.continue_session(force)
+    });
+    app.on_new_session({
+        let screen = screen.clone();
+        move |cwd| screen.new_session(&cwd)
     });
 
     app.on_set_filter({
