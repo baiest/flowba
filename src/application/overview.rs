@@ -47,6 +47,8 @@ pub struct SessionCard {
     /// One line: what it is doing, or what it needs, or how it ended.
     pub headline: String,
     pub last_message: Option<String>,
+    /// When Claude's latest message arrived, i.e. when its turn ended.
+    pub finished_at: Option<Millis>,
     /// Unattended attention items.
     pub pending: u32,
     pub last_event_at: Millis,
@@ -161,6 +163,7 @@ pub fn build_cards(
                 need,
                 headline: headline(s, need, waiting_on, doing.get(&s.id).copied()),
                 last_message: s.digest.last_message.clone(),
+                finished_at: s.digest.last_message_at,
                 pending,
                 last_event_at: s.last_event_at,
                 ago: relative_time_es(now, s.last_event_at),
@@ -204,6 +207,67 @@ pub fn filter_cards(cards: &[SessionCard], query: &str) -> Vec<SessionCard> {
         })
         .cloned()
         .collect()
+}
+
+/// When the session's latest turn began (its last prompt), if known.
+pub fn latest_turn_started_at(timeline: &Timeline, session: &SessionId) -> Option<Millis> {
+    timeline
+        .newest_first()
+        .filter(|e| &e.session_id == session)
+        .find(|e| e.kind == EntryKind::Prompt)
+        .map(|e| e.started_at)
+}
+
+/// A turn that ended and is worth a nudge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedTurn {
+    pub session: SessionId,
+    pub title: String,
+    pub took_secs: Option<u64>,
+}
+
+/// Spots turns that finished since the last look. The first look only learns
+/// what already happened, so opening Flowba never announces old turns.
+#[derive(Debug, Default)]
+pub struct FinishNotifier {
+    seen: HashMap<SessionId, Millis>,
+    primed: bool,
+}
+
+impl FinishNotifier {
+    /// Turns that ended since the previous call, not yet opened, and that took
+    /// at least `min_secs` (turns of unknown length count as long).
+    pub fn observe(
+        &mut self,
+        cards: &[SessionCard],
+        timeline: &Timeline,
+        min_secs: u64,
+    ) -> Vec<FinishedTurn> {
+        let mut out = Vec::new();
+        for card in cards {
+            let Some(finished_at) = card.finished_at else {
+                continue;
+            };
+            let known = self.seen.insert(card.id.clone(), finished_at);
+            if !self.primed || known.is_some_and(|k| k >= finished_at) {
+                continue;
+            }
+            if card.need != Need::FinishedUnseen {
+                continue;
+            }
+            let took_secs = latest_turn_started_at(timeline, &card.id)
+                .map(|start| u64::try_from(finished_at - start).unwrap_or(0) / 1000);
+            if took_secs.is_none_or(|s| s >= min_secs) {
+                out.push(FinishedTurn {
+                    session: card.id.clone(),
+                    title: card.title.clone(),
+                    took_secs,
+                });
+            }
+        }
+        self.primed = true;
+        out
+    }
 }
 
 /// What Claude did in a session's latest turn (since its last prompt).

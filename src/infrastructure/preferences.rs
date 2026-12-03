@@ -8,6 +8,10 @@ use serde_json::{Map, Value};
 
 pub const PREFERENCES_FILE: &str = "preferences.json";
 const CHECK_UPDATES: &str = "check_updates";
+const NOTIFY_FINISHED: &str = "notify_finished";
+const NOTIFY_AFTER_SECS: &str = "notify_after_secs";
+/// A turn shorter than this does not nag.
+pub const DEFAULT_NOTIFY_AFTER_SECS: u64 = 30;
 
 #[derive(Debug, Clone)]
 pub struct Preferences {
@@ -45,6 +49,28 @@ impl Preferences {
             .get(CHECK_UPDATES)
             .and_then(Value::as_bool)
             .unwrap_or(true)
+    }
+
+    /// Nudge when a turn finishes while Flowba is in the background; on
+    /// unless turned off.
+    pub fn notify_finished(&self) -> bool {
+        self.doc
+            .get(NOTIFY_FINISHED)
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
+    pub fn set_notify_finished(&mut self, on: bool) {
+        self.doc.insert(NOTIFY_FINISHED.into(), Value::Bool(on));
+    }
+
+    /// Shortest turn, in seconds, that is worth a nudge (set by hand in the
+    /// file).
+    pub fn notify_after_secs(&self) -> u64 {
+        self.doc
+            .get(NOTIFY_AFTER_SECS)
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_NOTIFY_AFTER_SECS)
     }
 
     pub fn set_check_updates(&mut self, on: bool) {

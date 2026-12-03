@@ -4,7 +4,8 @@ mod common;
 
 use flowba::application::normalize::normalize;
 use flowba::application::overview::{
-    ActivitySummary, Need, activity_text_es, build_cards, filter_cards, summarize_latest_turn,
+    ActivitySummary, FinishNotifier, Need, activity_text_es, build_cards, filter_cards,
+    summarize_latest_turn,
 };
 use flowba::application::timeline::Timeline;
 use flowba::domain::{
@@ -265,4 +266,89 @@ fn activity_text_skips_zeros_and_pluralises() {
     };
     assert_eq!(activity_text_es(&one), "1 archivo editado");
     assert_eq!(activity_text_es(&ActivitySummary::default()), "");
+}
+
+fn timeline_with_prompt(session_id: &str, at: i64) -> Timeline {
+    let mut timeline = Timeline::default();
+    timeline.apply(&Event {
+        id: EventId(1),
+        data: normalize(&common::prompt(session_id, "haz algo"), at).unwrap(),
+    });
+    timeline
+}
+
+fn finished(id: &str, at: i64) -> Session {
+    with_message(
+        session(id, "api", SessionStatus::Waiting, at),
+        "listo",
+        at,
+        None,
+    )
+}
+
+#[test]
+fn a_long_turn_that_ends_is_announced_once() {
+    let timeline = timeline_with_prompt("s", T0);
+    let mut notifier = FinishNotifier::default();
+    let working = [session("s", "api", SessionStatus::Active, T0)];
+    assert!(
+        notifier
+            .observe(&build_cards(&working, &timeline, &[], NOW), &timeline, 30)
+            .is_empty()
+    );
+
+    let done = [finished("s", T0 + 60_000)];
+    let cards = build_cards(&done, &timeline, &[], NOW);
+    let first = notifier.observe(&cards, &timeline, 30);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].took_secs, Some(60));
+    assert!(
+        notifier.observe(&cards, &timeline, 30).is_empty(),
+        "the same turn is not announced twice"
+    );
+}
+
+#[test]
+fn short_turns_and_turns_from_before_opening_do_not_nag() {
+    let timeline = timeline_with_prompt("s", T0);
+    let mut notifier = FinishNotifier::default();
+    // Already finished when Flowba opened: learned, not announced.
+    let old = [finished("s", T0 + 90_000)];
+    assert!(
+        notifier
+            .observe(&build_cards(&old, &timeline, &[], NOW), &timeline, 30)
+            .is_empty()
+    );
+
+    // A new turn that took 5 s.
+    let mut timeline = timeline;
+    timeline.apply(&Event {
+        id: EventId(2),
+        data: normalize(&common::prompt("s", "otra"), T0 + 100_000).unwrap(),
+    });
+    let quick = [finished("s", T0 + 105_000)];
+    assert!(
+        notifier
+            .observe(&build_cards(&quick, &timeline, &[], NOW), &timeline, 30)
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_turn_already_seen_is_not_announced() {
+    let timeline = timeline_with_prompt("s", T0);
+    let mut notifier = FinishNotifier::default();
+    let working = [session("s", "api", SessionStatus::Active, T0)];
+    notifier.observe(&build_cards(&working, &timeline, &[], NOW), &timeline, 30);
+    let seen = [with_message(
+        session("s", "api", SessionStatus::Waiting, T0 + 60_000),
+        "listo",
+        T0 + 60_000,
+        Some(T0 + 61_000),
+    )];
+    assert!(
+        notifier
+            .observe(&build_cards(&seen, &timeline, &[], NOW), &timeline, 30)
+            .is_empty()
+    );
 }

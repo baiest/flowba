@@ -1016,6 +1016,7 @@ component SettingsView inherits VerticalLayout {
     in property <string> hook-detail;
     in property <string> version;
     in property <bool> check-updates;
+    in property <bool> notify-finished;
     in property <string> update-state;
     in property <string> update-version;
     in property <string> update-detail;
@@ -1025,6 +1026,7 @@ component SettingsView inherits VerticalLayout {
     callback connect-hook();
     callback disconnect-hook();
     callback set-check-updates(bool);
+    callback set-notify-finished(bool);
     callback check-now();
     callback install-update();
     callback open-data-folder();
@@ -1082,6 +1084,32 @@ component SettingsView inherits VerticalLayout {
             }
 
             SectionLabel { text: "ACTUALIZACIONES"; }
+            SettingsCard {
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            on: root.notify-finished;
+                            toggled(on) => { root.set-notify-finished(on); }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: "Avisarme cuando Claude termine un turno largo";
+                            color: Theme.on-surface;
+                            font-size: 12px;
+                            font-weight: 500;
+                        }
+                        Hint {
+                            text: "Parpadea el botón de la barra de tareas si Flowba está en segundo plano y el turno duró más de 30 segundos. El aviso queda en «Requiere atención» hasta que abras la sesión.";
+                        }
+                    }
+                }
+            }
+
             SettingsCard {
                 SettingsTitle {
                     title: "Flowba " + root.version;
@@ -1387,6 +1415,7 @@ export component AppWindow inherits Window {
     in property <bool> update-in-place: true;
     in-out property <bool> update-dismissed;
     in property <bool> check-updates: true;
+    in property <bool> notify-finished: true;
     in property <string> data-path;
 
     callback select-session(string);
@@ -1405,6 +1434,7 @@ export component AppWindow inherits Window {
     callback install-update();
     callback check-updates-now();
     callback set-check-updates(bool);
+    callback set-notify-finished(bool);
     callback open-data-folder();
     callback connect-hook();
     callback disconnect-hook();
@@ -1502,6 +1532,7 @@ export component AppWindow inherits Window {
             hook-detail: root.hook-detail;
             version: root.version;
             check-updates: root.check-updates;
+            notify-finished: root.notify-finished;
             update-state: root.update-state;
             update-version: root.update-version;
             update-detail: root.update-detail;
@@ -1511,6 +1542,7 @@ export component AppWindow inherits Window {
             connect-hook => { root.connect-hook(); }
             disconnect-hook => { root.disconnect-hook(); }
             set-check-updates(on) => { root.set-check-updates(on); }
+            set-notify-finished(on) => { root.set-notify-finished(on); }
             check-now => { root.check-updates-now(); }
             install-update => { root.install-update(); }
             open-data-folder => { root.open-data-folder(); }

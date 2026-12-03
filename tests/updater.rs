@@ -126,3 +126,20 @@ fn updater_arguments_round_trip() {
         None
     );
 }
+
+#[test]
+fn turn_notifications_default_on_after_30_seconds_and_can_be_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preferences.json");
+
+    let mut prefs = Preferences::load(&path);
+    assert!(prefs.notify_finished());
+    assert_eq!(prefs.notify_after_secs(), 30);
+
+    prefs.set_notify_finished(false);
+    prefs.save().unwrap();
+    assert!(!Preferences::load(&path).notify_finished());
+
+    std::fs::write(&path, r#"{"notify_after_secs": 120}"#).unwrap();
+    assert_eq!(Preferences::load(&path).notify_after_secs(), 120);
+}

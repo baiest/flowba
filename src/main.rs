@@ -9,7 +9,7 @@ mod updates;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,7 +19,8 @@ use flowba::application::forget::forget_session;
 use flowba::application::observer::EventBus;
 use flowba::application::observers::TimelineFeed;
 use flowba::application::overview::{
-    Need, SessionCard, activity_text_es, build_cards, filter_cards, summarize_latest_turn,
+    FinishNotifier, Need, SessionCard, activity_text_es, build_cards, filter_cards,
+    summarize_latest_turn,
 };
 use flowba::application::poller::StorePoller;
 use flowba::application::ports::{AttentionStore, Clock, EventStore, SessionStore};
@@ -33,6 +34,7 @@ use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
 };
 use flowba::infrastructure::paths::{data_dir, db_path, no_project_dir, system_env};
+use flowba::infrastructure::preferences::{PREFERENCES_FILE, Preferences};
 use flowba::infrastructure::sqlite::SqliteStore;
 use flowba::infrastructure::terminal::{self, ClaudeLaunch};
 use flowba::infrastructure::updater::{self, UpdaterArgs, install_kind};
@@ -113,6 +115,8 @@ struct Screen {
     /// Result of the last connect/disconnect, shown under the banner.
     hook_detail: RefCell<String>,
     updates: UpdateFlow,
+    prefs_path: PathBuf,
+    finishes: RefCell<FinishNotifier>,
 }
 
 impl Screen {
@@ -329,6 +333,7 @@ impl Screen {
             gui::inbox_rows(&pending, &cards, &labels, &timeline, offset),
         );
         self.notify_new_attention(&app, &pending);
+        self.notify_finished_turns(&app, &cards, &timeline);
 
         gui::sync_in_place(
             &self.sidebar,
@@ -396,6 +401,24 @@ impl Screen {
         app.set_detail_headline(card.map(|c| c.headline.clone()).unwrap_or_default().into());
         app.set_detail_cwd(card.map(|c| c.cwd.clone()).unwrap_or_default().into());
         app.set_detail_activity(activity.into());
+    }
+
+    /// Flashes the taskbar button when a long turn ends while Flowba is in
+    /// the background (if the user did not turn this off).
+    fn notify_finished_turns(&self, app: &AppWindow, cards: &[SessionCard], timeline: &Timeline) {
+        let prefs = Preferences::load(&self.prefs_path);
+        let finished =
+            self.finishes
+                .borrow_mut()
+                .observe(cards, timeline, prefs.notify_after_secs());
+        if finished.is_empty() || !prefs.notify_finished() {
+            return;
+        }
+        app.window().with_winit_window(|w| {
+            if !w.has_focus() {
+                w.request_user_attention(Some(UserAttentionType::Informational));
+            }
+        });
     }
 
     /// Flashes the taskbar button when an item arrives while Flowba is in
@@ -466,9 +489,12 @@ fn main() -> Result<(), slint::PlatformError> {
         hook: HookSetup::from_env(system_env),
         hook_detail: RefCell::default(),
         updates: UpdateFlow::start(Arc::new(GitHubReleases::default()), install.clone(), &data),
+        prefs_path: data.join(PREFERENCES_FILE),
+        finishes: RefCell::default(),
     });
     app.set_version(flowba::VERSION.into());
     app.set_check_updates(screen.updates.checks_enabled());
+    app.set_notify_finished(Preferences::load(&screen.prefs_path).notify_finished());
     app.set_data_path(db_path(system_env).display().to_string().into());
 
     // After an update the registered hook is the previous version's: an
@@ -495,6 +521,22 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             if let Some(app) = screen.app.upgrade() {
                 screen.updates.check_now(&app);
+            }
+        }
+    });
+    app.on_set_notify_finished({
+        let screen = screen.clone();
+        move |on| {
+            let mut prefs = Preferences::load(&screen.prefs_path);
+            prefs.set_notify_finished(on);
+            if let Err(e) = prefs.save()
+                && let Some(app) = screen.app.upgrade()
+            {
+                show_launch(
+                    &app,
+                    format!("No se pudo guardar la preferencia: {e}"),
+                    false,
+                );
             }
         }
     });
