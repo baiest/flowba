@@ -22,6 +22,11 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 
 [build-dependencies]
 slint-build = "1.19"
+winresource = "0.1.34"
+
+[profile.release]
+# Smaller downloads; symbols are not shipped.
+strip = true
 
 [dev-dependencies]
 tempfile = "3.27.0"
