@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use flowba::application::update::{
-    Asset, CHECKSUMS_FILE, Platform, ReleaseInfo, Update, UpdateSource, expected_sha256,
-    fetch_verified, pick_update,
+    Asset, CHECKSUMS_FILE, Platform, ReleaseInfo, Update, UpdateError, UpdateSource,
+    expected_sha256, fetch_verified, pick_update,
 };
 use sha2::{Digest, Sha256};
 
@@ -115,15 +115,15 @@ struct FakeSource {
 }
 
 impl UpdateSource for FakeSource {
-    fn releases(&self) -> Result<Vec<ReleaseInfo>, String> {
+    fn releases(&self) -> Result<Vec<ReleaseInfo>, UpdateError> {
         Ok(vec![])
     }
 
-    fn text(&self, url: &str) -> Result<String, String> {
+    fn text(&self, url: &str) -> Result<String, UpdateError> {
         self.files
             .get(url)
             .map(|b| String::from_utf8_lossy(b).into_owned())
-            .ok_or_else(|| format!("404 {url}"))
+            .ok_or_else(|| UpdateError::Network(format!("404 {url}")))
     }
 
     fn download(
@@ -131,10 +131,13 @@ impl UpdateSource for FakeSource {
         url: &str,
         dest: &Path,
         progress: &mut dyn FnMut(u64, Option<u64>),
-    ) -> Result<(), String> {
+    ) -> Result<(), UpdateError> {
         self.downloads.lock().unwrap().push(url.to_string());
-        let bytes = self.files.get(url).ok_or_else(|| format!("404 {url}"))?;
-        std::fs::write(dest, bytes).map_err(|e| e.to_string())?;
+        let bytes = self
+            .files
+            .get(url)
+            .ok_or_else(|| UpdateError::Network(format!("404 {url}")))?;
+        std::fs::write(dest, bytes).map_err(|e| UpdateError::Io(e.to_string()))?;
         progress(bytes.len() as u64, Some(bytes.len() as u64));
         Ok(())
     }
@@ -189,7 +192,7 @@ fn a_tampered_installer_is_deleted_and_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (up, source) = update_with(b"evil bytes", &hex(b"installer bytes"));
     let err = fetch_verified(&source, &up, dir.path(), &mut |_, _| {}).unwrap_err();
-    assert!(err.contains("no coincide"), "{err}");
+    assert_eq!(err, UpdateError::ChecksumMismatch);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 

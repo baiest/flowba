@@ -32,17 +32,17 @@ pub enum LaunchError {
 impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidSessionId(id) => write!(f, "id de sesión no válido: {id:?}"),
+            Self::InvalidSessionId(id) => write!(f, "invalid session id: {id:?}"),
             Self::MissingFolder(dir) => {
-                write!(f, "la carpeta de la sesión ya no existe: {}", dir.display())
+                write!(
+                    f,
+                    "the session's folder no longer exists: {}",
+                    dir.display()
+                )
             }
-            Self::ClaudeNotFound => f.write_str(
-                "no se encontró el comando `claude`; instala Claude Code y vuelve a intentarlo",
-            ),
-            Self::Unsupported => {
-                f.write_str("abrir una terminal no está soportado en este sistema")
-            }
-            Self::Spawn(e) => write!(f, "no se pudo abrir la terminal: {e}"),
+            Self::ClaudeNotFound => f.write_str("the `claude` command was not found on PATH"),
+            Self::Unsupported => f.write_str("opening a terminal is not supported on this system"),
+            Self::Spawn(e) => write!(f, "could not open the terminal: {e}"),
         }
     }
 }

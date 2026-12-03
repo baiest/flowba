@@ -130,7 +130,7 @@ impl Screen {
                 Ok(HookState::Connected) => ("connected", None),
                 Ok(HookState::NotConnected) => ("missing", None),
                 Ok(HookState::Outdated) => ("outdated", None),
-                Err(e) => ("error", Some(e)),
+                Err(e) => ("error", Some(gui::es_hook_error(&e))),
             },
         };
         if state == "connected" {
@@ -144,8 +144,11 @@ impl Screen {
     fn connect_hook(&self) {
         let now = self.clock.now_millis();
         let result = match (&self.hook, shipped_hook()) {
-            (Some(hook), Some(source)) => hook.connect(&source, now).map(|_| ()),
-            _ => Err("no se encontró la carpeta de usuario o el ejecutable".into()),
+            (Some(hook), Some(source)) => hook
+                .connect(&source, now)
+                .map(|_| ())
+                .map_err(|e| gui::es_hook_error(&e)),
+            _ => Err("no se encontró la carpeta de usuario o el ejecutable".to_string()),
         };
         *self.hook_detail.borrow_mut() = match result {
             Ok(()) => String::new(),
@@ -275,7 +278,7 @@ impl Screen {
                 backup.display()
             ),
             Ok(None) => "Desconectado.".to_string(),
-            Err(e) => format!("No se pudo desconectar: {e}"),
+            Err(e) => format!("No se pudo desconectar: {}", gui::es_hook_error(&e)),
         };
         self.refresh_hook();
     }
@@ -509,7 +512,11 @@ fn main() -> Result<(), slint::PlatformError> {
             let db = db_path(system_env);
             let folder = db.parent().unwrap_or(Path::new("."));
             if let (Err(e), Some(app)) = (desktop::open_folder(folder), screen.app.upgrade()) {
-                show_launch(&app, format!("No se pudo abrir la carpeta: {e}"), false);
+                show_launch(
+                    &app,
+                    format!("No se pudo abrir la carpeta: {}", gui::es_desktop_error(&e)),
+                    false,
+                );
             }
         }
     });

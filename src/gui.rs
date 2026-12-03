@@ -7,9 +7,14 @@ use std::path::{Path, PathBuf};
 
 use flowba::application::overview::{Need, SessionCard, display_title, short_id};
 use flowba::application::timeline::{EntryKind, EntryStatus, Timeline, TimelineEntry};
+use flowba::application::update::UpdateError;
 use flowba::application::view::{SyncPlan, clock_hms, sync_plan};
 use flowba::domain::{AttentionItem, AttentionKind, Session, SessionId, SessionStatus};
+use flowba::infrastructure::claude_settings::SettingsError;
+use flowba::infrastructure::desktop::DesktopError;
+use flowba::infrastructure::hook_setup::HookError;
 use flowba::infrastructure::terminal::{ClaudeLaunch, LaunchError, claude_command_line};
+use flowba::infrastructure::updater::StartUpdateError;
 use slint::{Model, VecModel};
 
 use crate::{AttentionRow, SidebarRow, TimelineRow};
@@ -202,6 +207,82 @@ pub fn download_progress(done: u64, total: Option<u64>) -> (f32, String) {
     }
 }
 
+/// Error texts for the person using the app: the code reports typed English
+/// errors, this is the only place they become Spanish.
+pub fn es_launch_error(e: &LaunchError) -> String {
+    match e {
+        LaunchError::InvalidSessionId(id) => format!("id de sesión no válido: {id:?}"),
+        LaunchError::MissingFolder(dir) => {
+            format!("la carpeta de la sesión ya no existe: {}", dir.display())
+        }
+        LaunchError::ClaudeNotFound => {
+            "no se encontró el comando `claude`; instala Claude Code y vuelve a intentarlo".into()
+        }
+        LaunchError::Unsupported => "abrir una terminal no está soportado en este sistema".into(),
+        LaunchError::Spawn(e) => format!("no se pudo abrir la terminal: {e}"),
+    }
+}
+
+pub fn es_desktop_error(e: &DesktopError) -> String {
+    match e {
+        DesktopError::NotHttps => "solo se abren direcciones https".into(),
+        DesktopError::MissingFolder(dir) => format!("la carpeta no existe: {}", dir.display()),
+        DesktopError::Open(e) => format!("no se pudo abrir: {e}"),
+    }
+}
+
+pub fn es_update_error(e: &UpdateError) -> String {
+    match e {
+        UpdateError::Network(e) => format!("sin conexión con GitHub ({e})"),
+        UpdateError::InvalidResponse(e) => format!("respuesta no válida: {e}"),
+        UpdateError::Api(message) => format!("GitHub: {message}"),
+        UpdateError::NoInstaller => "esta versión no tiene instalador para tu sistema".into(),
+        UpdateError::NoChecksums => "esta versión no publica sus sumas de verificación".into(),
+        UpdateError::NotInChecksums => {
+            "el instalador no aparece en las sumas de verificación".into()
+        }
+        UpdateError::ChecksumMismatch => {
+            "la suma de verificación del instalador no coincide; no se instaló".into()
+        }
+        UpdateError::Io(e) => format!("error de archivo: {e}"),
+    }
+}
+
+pub fn es_start_update_error(e: &StartUpdateError) -> String {
+    match e {
+        StartUpdateError::NotInstalled => {
+            "esta copia de Flowba no se instaló con el instalador".into()
+        }
+        StartUpdateError::BadDownloadPath => "carpeta de descarga no válida".into(),
+        StartUpdateError::Prepare(e) => format!("no se pudo preparar la actualización: {e}"),
+        StartUpdateError::Spawn(e) => format!("no se pudo iniciar la actualización: {e}"),
+    }
+}
+
+pub fn es_settings_error(e: &SettingsError) -> String {
+    match e {
+        SettingsError::Io(e) => format!("error de archivo: {e}"),
+        SettingsError::InvalidJson(e) => format!("settings.json no es un JSON válido: {e}"),
+        SettingsError::UnexpectedShape(e) => {
+            format!("settings.json tiene una forma inesperada: {e}")
+        }
+    }
+}
+
+pub fn es_hook_error(e: &HookError) -> String {
+    match e {
+        HookError::HookMissing(path) => {
+            format!(
+                "no se encontró flowba-hook junto a Flowba ({})",
+                path.display()
+            )
+        }
+        HookError::Settings(e) => es_settings_error(e),
+        HookError::Database(e) => format!("base de datos: {e}"),
+        HookError::Io { path, message } => format!("{}: {message}", path.display()),
+    }
+}
+
 /// Line shown under the timeline header after opening a terminal.
 pub fn launch_note(
     cwd: &Path,
@@ -219,7 +300,10 @@ pub fn launch_note(
                 true,
             )
         }
-        Err(e) => (format!("No se pudo abrir Claude Code: {e}"), false),
+        Err(e) => (
+            format!("No se pudo abrir Claude Code: {}", es_launch_error(&e)),
+            false,
+        ),
     }
 }
 
@@ -578,6 +662,18 @@ mod tests {
         assert_eq!(text, "1,0 de 4,0 MB");
         assert_eq!(download_progress(10, Some(0)).0, 0.0);
         assert_eq!(download_progress(3 * 524_288, None).1, "1,5 MB");
+    }
+
+    #[test]
+    fn typed_english_errors_reach_the_user_in_spanish() {
+        assert_eq!(
+            es_desktop_error(&DesktopError::NotHttps),
+            "solo se abren direcciones https"
+        );
+        assert!(es_update_error(&UpdateError::ChecksumMismatch).contains("no coincide"));
+        assert!(es_update_error(&UpdateError::Network("timeout".into())).contains("sin conexión"));
+        assert!(es_launch_error(&LaunchError::ClaudeNotFound).contains("instala Claude Code"));
+        assert!(es_start_update_error(&StartUpdateError::NotInstalled).contains("instalador"));
     }
 
     #[test]

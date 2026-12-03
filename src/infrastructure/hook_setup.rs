@@ -9,10 +9,12 @@
 //! version file next to it tells the app when the copy is from another
 //! release.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use super::claude_settings::{
-    Registration, hook_command, install_file, read_settings, registration, uninstall_file,
+    Registration, SettingsError, hook_command, install_file, read_settings, registration,
+    uninstall_file,
 };
 use super::paths::{claude_settings_path, data_dir, db_path};
 use super::sqlite::SqliteStore;
@@ -53,6 +55,43 @@ pub struct HookSetup {
     pub db: PathBuf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookError {
+    /// The `flowba-hook` to install is not where Flowba expects it.
+    HookMissing(PathBuf),
+    /// Claude Code's `settings.json` could not be read or written.
+    Settings(SettingsError),
+    /// Flowba's database could not be opened.
+    Database(String),
+    /// Copying or writing one of Flowba's own files failed.
+    Io { path: PathBuf, message: String },
+}
+
+impl fmt::Display for HookError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HookMissing(path) => {
+                write!(
+                    f,
+                    "{HOOK_EXE} was not found next to Flowba ({})",
+                    path.display()
+                )
+            }
+            Self::Settings(e) => write!(f, "{e}"),
+            Self::Database(e) => write!(f, "database: {e}"),
+            Self::Io { path, message } => write!(f, "{}: {message}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for HookError {}
+
+impl From<SettingsError> for HookError {
+    fn from(e: SettingsError) -> Self {
+        Self::Settings(e)
+    }
+}
+
 impl HookSetup {
     /// Locations for this user, honoring the `FLOWBA_*` overrides.
     pub fn from_env(env: impl Fn(&str) -> Option<String>) -> Option<Self> {
@@ -71,8 +110,8 @@ impl HookSetup {
         self.data_dir.join("bin").join(VERSION_FILE)
     }
 
-    pub fn state(&self) -> Result<HookState, String> {
-        let settings = read_settings(&self.settings).map_err(|e| e.to_string())?;
+    pub fn state(&self) -> Result<HookState, HookError> {
+        let settings = read_settings(&self.settings)?;
         let hook = self.installed_hook();
         Ok(match registration(&settings, &hook_command(&hook)) {
             Registration::Absent => HookState::NotConnected,
@@ -93,21 +132,16 @@ impl HookSetup {
 
     /// Installs `source` (the `flowba-hook` shipped with this Flowba) and
     /// registers it. Safe to repeat: it also updates an outdated hook.
-    pub fn connect(&self, source: &Path, now: Millis) -> Result<ConnectOutcome, String> {
+    pub fn connect(&self, source: &Path, now: Millis) -> Result<ConnectOutcome, HookError> {
         if !source.is_file() {
-            return Err(format!(
-                "no se encontró {} junto a Flowba ({})",
-                HOOK_EXE,
-                source.display()
-            ));
+            return Err(HookError::HookMissing(source.to_path_buf()));
         }
         // Refuse early, before copying anything, if settings.json is broken.
-        read_settings(&self.settings).map_err(|e| e.to_string())?;
+        read_settings(&self.settings)?;
 
         let hook = self.install_binary(source, now)?;
-        SqliteStore::open(&self.db).map_err(|e| format!("base de datos: {}", e.message()))?;
-        let outcome =
-            install_file(&self.settings, &hook_command(&hook), now).map_err(|e| e.to_string())?;
+        SqliteStore::open(&self.db).map_err(|e| HookError::Database(e.message().to_string()))?;
+        let outcome = install_file(&self.settings, &hook_command(&hook), now)?;
         Ok(ConnectOutcome {
             hook,
             settings_changed: outcome.changed,
@@ -117,10 +151,9 @@ impl HookSetup {
 
     /// Registers an executable where it is, without copying it (for
     /// development). The app will report it as outdated.
-    pub fn connect_in_place(&self, exe: &Path, now: Millis) -> Result<ConnectOutcome, String> {
-        SqliteStore::open(&self.db).map_err(|e| format!("base de datos: {}", e.message()))?;
-        let outcome =
-            install_file(&self.settings, &hook_command(exe), now).map_err(|e| e.to_string())?;
+    pub fn connect_in_place(&self, exe: &Path, now: Millis) -> Result<ConnectOutcome, HookError> {
+        SqliteStore::open(&self.db).map_err(|e| HookError::Database(e.message().to_string()))?;
+        let outcome = install_file(&self.settings, &hook_command(exe), now)?;
         Ok(ConnectOutcome {
             hook: exe.to_path_buf(),
             settings_changed: outcome.changed,
@@ -129,25 +162,29 @@ impl HookSetup {
     }
 
     /// Removes Flowba's hooks from `settings.json`; returns the backup taken.
-    pub fn disconnect(&self, now: Millis) -> Result<Option<PathBuf>, String> {
-        uninstall_file(&self.settings, now)
-            .map(|o| o.backup)
-            .map_err(|e| e.to_string())
+    pub fn disconnect(&self, now: Millis) -> Result<Option<PathBuf>, HookError> {
+        Ok(uninstall_file(&self.settings, now)?.backup)
     }
 
-    fn install_binary(&self, source: &Path, now: Millis) -> Result<PathBuf, String> {
+    fn install_binary(&self, source: &Path, now: Millis) -> Result<PathBuf, HookError> {
         let target = self.installed_hook();
         let dir = target.parent().expect("bin dir");
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let io = |path: &Path| {
+            let path = path.to_path_buf();
+            move |e: std::io::Error| HookError::Io {
+                path: path.clone(),
+                message: e.to_string(),
+            }
+        };
+        std::fs::create_dir_all(dir).map_err(io(dir))?;
         if !same_file(source, &target) && std::fs::copy(source, &target).is_err() {
             // Windows cannot overwrite a running executable, but can rename it.
             let parked = target.with_extension(format!("old-{now}"));
-            std::fs::rename(&target, &parked).map_err(|e| format!("{}: {e}", target.display()))?;
-            std::fs::copy(source, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+            std::fs::rename(&target, &parked).map_err(io(&target))?;
+            std::fs::copy(source, &target).map_err(io(&target))?;
         }
         clear_quarantine(&target);
-        std::fs::write(self.version_file(), crate::VERSION)
-            .map_err(|e| format!("{}: {e}", self.version_file().display()))?;
+        std::fs::write(self.version_file(), crate::VERSION).map_err(io(&self.version_file()))?;
         Ok(target)
     }
 }

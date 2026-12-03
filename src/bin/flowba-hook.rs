@@ -181,9 +181,11 @@ fn install(args: &[String]) -> Result<(), String> {
     let now = SystemClock.now_millis();
 
     let outcome = if options.copy {
-        setup.connect(&current, now)?
+        setup.connect(&current, now).map_err(|e| e.to_string())?
     } else {
-        setup.connect_in_place(&current, now)?
+        setup
+            .connect_in_place(&current, now)
+            .map_err(|e| e.to_string())?
     };
 
     println!("Flowba hook: {}", outcome.hook.display());
@@ -204,8 +206,10 @@ fn install(args: &[String]) -> Result<(), String> {
 fn uninstall(args: &[String]) -> Result<(), String> {
     let options = parse_options(args, false)?;
     let setup = setup(&options)?;
-    let had_hooks = setup.state()? != HookState::NotConnected;
-    let backup = setup.disconnect(SystemClock.now_millis())?;
+    let had_hooks = setup.state().map_err(|e| e.to_string())? != HookState::NotConnected;
+    let backup = setup
+        .disconnect(SystemClock.now_millis())
+        .map_err(|e| e.to_string())?;
     if had_hooks {
         println!("Removed Flowba hooks from {}", setup.settings.display());
     } else {
