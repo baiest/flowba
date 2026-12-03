@@ -1,4 +1,4 @@
-//! Sample data for the phase 1 UI prototype.
+//! Sample data for the UI prototype.
 //!
 //! Replaced by real hook events read from SQLite in later phases.
 
@@ -16,6 +16,7 @@ struct SampleSession {
     label: &'static str,
     cwd: &'static str,
     status: &'static str,
+    ago: &'static str,
 }
 
 const SESSIONS: &[SampleSession] = &[
@@ -25,6 +26,7 @@ const SESSIONS: &[SampleSession] = &[
         label: "Refactor de campañas push",
         cwd: r"C:\dev\loyall\api",
         status: "active",
+        ago: "ahora",
     },
     SampleSession {
         id: "s-web",
@@ -32,6 +34,7 @@ const SESSIONS: &[SampleSession] = &[
         label: "Formulario de registro",
         cwd: r"C:\dev\loyall\web",
         status: "waiting",
+        ago: "hace 2 min",
     },
     SampleSession {
         id: "s-disco",
@@ -39,6 +42,7 @@ const SESSIONS: &[SampleSession] = &[
         label: "Migrar tests a vitest",
         cwd: r"C:\dev\disco",
         status: "error",
+        ago: "hace 5 min",
     },
     SampleSession {
         id: "s-flowba",
@@ -46,6 +50,7 @@ const SESSIONS: &[SampleSession] = &[
         label: "Fase 1: ventana Slint",
         cwd: r"C:\dev\flowba",
         status: "done",
+        ago: "hace 11 min",
     },
 ];
 
@@ -97,6 +102,7 @@ fn sidebar() -> Vec<SidebarRow> {
                 is_header: true,
                 label: s.project.to_uppercase().into(),
                 detail: Default::default(),
+                ago: Default::default(),
                 status: Default::default(),
                 session_id: Default::default(),
             });
@@ -106,6 +112,7 @@ fn sidebar() -> Vec<SidebarRow> {
             is_header: false,
             label: s.label.into(),
             detail: s.cwd.into(),
+            ago: s.ago.into(),
             status: s.status.into(),
             session_id: s.id.into(),
         });
@@ -113,8 +120,13 @@ fn sidebar() -> Vec<SidebarRow> {
     rows
 }
 
-pub fn active_sessions() -> i32 {
-    SESSIONS.iter().filter(|s| s.status == "active").count() as i32
+/// Number of sample sessions in each status.
+pub fn sessions_with_status(status: &str) -> i32 {
+    SESSIONS.iter().filter(|s| s.status == status).count() as i32
+}
+
+pub fn total_sessions() -> i32 {
+    SESSIONS.len() as i32
 }
 
 pub fn load() -> SampleData {
