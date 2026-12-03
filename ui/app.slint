@@ -1609,6 +1609,8 @@ export component AppWindow inherits Window {
     in property <string> detail-title;
     // A session Flowba runs itself: writing box, stop, permission buttons.
     in property <bool> live;
+    // A live session with no name yet (before its first message).
+    in property <bool> draft;
     in property <bool> live-busy;
     in property <string> live-permission;
     in property <bool> live-can-always;
@@ -1858,28 +1860,28 @@ export component AppWindow inherits Window {
                     alignment: center;
                     Pill { label: root.timeline.length + " eventos"; }
                 }
-                if root.selected-session != "": VerticalLayout {
+                if root.selected-session != "" && !root.draft: VerticalLayout {
                     alignment: center;
                     PrimaryButton {
                         text: "▶ Continuar";
                         clicked => { root.continue-session(false); }
                     }
                 }
-                if root.selected-session != "": VerticalLayout {
+                if root.selected-session != "" && !root.draft: VerticalLayout {
                     alignment: center;
                     GhostButton {
                         text: "Nueva sesión aquí";
                         clicked => { root.new-session(root.detail-cwd); }
                     }
                 }
-                if root.selected-session != "" && !root.renaming: VerticalLayout {
+                if root.selected-session != "" && !root.renaming && !root.draft: VerticalLayout {
                     alignment: center;
                     GhostButton {
                         text: "Renombrar";
                         clicked => { root.renaming = true; }
                     }
                 }
-                if root.selected-session != "": VerticalLayout {
+                if root.selected-session != "" && !root.draft: VerticalLayout {
                     alignment: center;
                     GhostButton {
                         text: "Eliminar";
@@ -2101,45 +2103,6 @@ export component AppWindow inherits Window {
                     }
                 }
               }
-              if root.live && root.live-permission != "": Rectangle {
-                  background: Theme.tertiary.transparentize(0.88);
-                  border-radius: 10px;
-                  border-width: 1px;
-                  border-color: Theme.tertiary;
-                  HorizontalLayout {
-                      padding: 12px;
-                      spacing: 10px;
-                      VerticalLayout {
-                          alignment: center;
-                          ActivityBadge { kind: "waiting"; size: 28px; }
-                      }
-                      Text {
-                          horizontal-stretch: 1;
-                          text: "Claude quiere: " + root.live-permission;
-                          color: Theme.on-surface;
-                          font-size: 13px;
-                          wrap: word-wrap;
-                          vertical-alignment: center;
-                      }
-                      VerticalLayout {
-                          alignment: center;
-                          PrimaryButton { text: "Permitir"; clicked => { root.answer-permission("allow"); } }
-                      }
-                      if root.live-can-always: VerticalLayout {
-                          alignment: center;
-                          GhostButton { text: "Siempre en esta sesión"; clicked => { root.answer-permission("always"); } }
-                      }
-                      VerticalLayout {
-                          alignment: center;
-                          GhostButton { text: "Negar"; clicked => { root.answer-permission("deny"); } }
-                      }
-                  }
-              }
-              if root.live: Composer {
-                  busy: root.live-busy;
-                  send(text) => { root.send-message(text); }
-                  stop => { root.interrupt-live(); }
-              }
             }
 
             if root.total-sessions > 0 && root.timeline.length == 0 && (root.selected-session == "" || root.show-activity): Text {
@@ -2192,6 +2155,53 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                changed content-height => {
+                    // Reading order: oldest first, newest at the bottom.
+                    if (root.selected-session != "") {
+                        self.content-y = min(0px, self.visible-height - self.content-height);
+                    }
+                }
+            }
+
+            // ---- Pinned to the bottom: what Claude asks, and where you answer ----
+            if root.live && root.live-permission != "": Rectangle {
+                background: Theme.tertiary.transparentize(0.88);
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.tertiary;
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        ActivityBadge { kind: "waiting"; size: 28px; }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Claude quiere: " + root.live-permission;
+                        color: Theme.on-surface;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        PrimaryButton { text: "Permitir"; clicked => { root.answer-permission("allow"); } }
+                    }
+                    if root.live-can-always: VerticalLayout {
+                        alignment: center;
+                        GhostButton { text: "Siempre en esta sesión"; clicked => { root.answer-permission("always"); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        GhostButton { text: "Negar"; clicked => { root.answer-permission("deny"); } }
+                    }
+                }
+            }
+            if root.live: Composer {
+                busy: root.live-busy;
+                send(text) => { root.send-message(text); }
+                stop => { root.interrupt-live(); }
             }
         }
         Rectangle { width: 1px; background: Theme.outline-variant; }

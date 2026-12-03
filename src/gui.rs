@@ -99,7 +99,7 @@ pub fn timeline_rows(
     expanded: &HashSet<String>,
     utc_offset_secs: i32,
 ) -> Vec<TimelineRow> {
-    timeline
+    let mut rows: Vec<TimelineRow> = timeline
         .newest_first()
         .filter(|e| selected.is_empty() || e.session_id.as_str() == selected)
         .filter(|e| filter.matches(e))
@@ -119,7 +119,13 @@ pub fn timeline_rows(
             grouped: i32::try_from(e.count).unwrap_or(i32::MAX),
             expanded: expanded.contains(&e.key),
         })
-        .collect()
+        .collect();
+    // The global view puts the newest on top; one session reads like a chat,
+    // oldest first with the newest next to the writing box.
+    if !selected.is_empty() {
+        rows.reverse();
+    }
+    rows
 }
 
 /// One row per session card, already ordered (what needs the human first).

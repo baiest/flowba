@@ -467,6 +467,7 @@ impl Screen {
         let view = self.live.view(selected);
         app.set_live(view.is_some());
         let Some(view) = view else {
+            app.set_draft(false);
             app.set_live_busy(false);
             app.set_live_permission("".into());
             return;
@@ -515,8 +516,13 @@ impl Screen {
         if app.get_detail_cwd().is_empty() {
             app.set_detail_cwd(view.cwd.display().to_string().into());
         }
-        if app.get_detail_title().is_empty() {
+        // Not named yet: Claude Code names the session after the first message.
+        let draft = app.get_detail_title().is_empty();
+        app.set_draft(draft);
+        if draft {
             app.set_detail_title("Sesión nueva".into());
+            app.set_timeline_title("Sesión nueva".into());
+            app.set_detail_label("Sesión nueva".into());
         }
     }
 
