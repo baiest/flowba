@@ -50,6 +50,9 @@ pub trait EventStore: Send + Sync {
     fn by_session(&self, session: &SessionId) -> StoreResult<Vec<Event>>;
     /// The newest `limit` events of one session, oldest first.
     fn recent_in_session(&self, session: &SessionId, limit: usize) -> StoreResult<Vec<Event>>;
+    /// Removes every event of one session; returns how many. Ids are never
+    /// reused, and a removed event is no longer a duplicate.
+    fn delete_session(&self, session: &SessionId) -> StoreResult<usize>;
 }
 
 pub trait SessionStore: Send + Sync {
@@ -58,6 +61,8 @@ pub trait SessionStore: Send + Sync {
     fn save(&self, session: &Session) -> StoreResult<()>;
     /// All sessions, most recent activity first.
     fn list(&self) -> StoreResult<Vec<Session>>;
+    /// Returns false if there was no such session.
+    fn delete(&self, id: &SessionId) -> StoreResult<bool>;
 }
 
 pub trait AttentionStore: Send + Sync {
@@ -69,6 +74,8 @@ pub trait AttentionStore: Send + Sync {
     fn resolve(&self, id: AttentionId, at: Millis) -> StoreResult<bool>;
     /// Resolves every pending item of a session; returns how many.
     fn resolve_session(&self, session: &SessionId, at: Millis) -> StoreResult<usize>;
+    /// Removes every item of a session, resolved or not; returns how many.
+    fn delete_session(&self, session: &SessionId) -> StoreResult<usize>;
 }
 
 pub trait Clock: Send + Sync {

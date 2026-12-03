@@ -13,10 +13,15 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   terminal in the session's folder running `claude --resume <id>`. If the
   session still looks open, Flowba asks first, so you don't end up with two
   terminals on the same conversation.
-- **+** next to each project in the sidebar: opens a new Claude Code session in
-  that project's folder.
-- Welcome screen when there are no sessions yet, with the steps to get the
-  first one into Flowba.
+- **+ Nueva sesión** (new session) in the sidebar: pick a folder in the system
+  dialog, or start **Sin proyecto** (without a project) in
+  `~/Flowba/Sin proyecto`. The **+** next to each project opens a new session
+  in that project's folder.
+- **Eliminar** (delete) a session from Flowba, after confirming: removes its
+  timeline and inbox items. Claude Code's own history is kept, so it can still
+  be resumed with `claude --resume`.
+- Welcome screen when there are no sessions yet, with buttons to open the
+  first one.
 
 Terminals open with `cmd` on Windows and Terminal.app on macOS (macOS asks
 once for permission to control Terminal).

@@ -72,6 +72,18 @@ Start a **new** Claude Code session in the test project.
       the terminal.
 - [ ] Hovering the **+** next to a project shows *+ Nueva sesión* (new session);
       clicking it opens `claude` in that project's folder.
+- [ ] Sidebar **+ Nueva sesión** → *Elegir carpeta…* (choose folder) opens the
+      system dialog; choosing a folder opens `claude` there, cancelling does
+      nothing.
+- [ ] Sidebar **+ Nueva sesión** → *Sin proyecto* (no project) creates
+      `~/Flowba/Sin proyecto` and opens `claude` there; those sessions are
+      grouped under *Sin proyecto*.
+- [ ] The welcome card's buttons do the same.
+- [ ] **Eliminar** (delete) on a finished session asks first; *Cancelar* keeps
+      it, *Eliminar* removes it from the sidebar, the timeline and the inbox,
+      and it stays gone after restarting Flowba.
+- [ ] After deleting, `claude --resume <id>` in a terminal still resumes it
+      (and it shows up in Flowba again).
 - [ ] Folders with spaces in their name work.
 - [ ] macOS: the first time, macOS asks to let Flowba control Terminal; after
       allowing it, the terminal opens.

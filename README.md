@@ -15,7 +15,8 @@ what each agent is doing, in which project, and what it needs from you.
 - **Attention inbox**: permission requests, waits and blocks stay pending
   until you deal with them.
 - **Continue or start sessions**: resume any session in a terminal
-  (`claude --resume`) or open a new one in a project's folder.
+  (`claude --resume`), open a new one in any folder or without a project, and
+  delete the ones you no longer need from Flowba.
 - **Local and private**: reads Claude Code's official hooks and stores
   everything in SQLite on your machine. No servers, no account, no telemetry.
 

@@ -29,6 +29,14 @@ pub fn claude_settings_path(env: impl Fn(&str) -> Option<String>) -> Option<Path
     home_dir(&env).map(|home| home.join(".claude").join("settings.json"))
 }
 
+/// Where "Sin proyecto" sessions run: one folder in the user's home, so they
+/// are grouped together and their files are easy to find.
+pub fn no_project_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    home_dir(&env).map(|home| home.join("Flowba").join(NO_PROJECT_FOLDER))
+}
+
+pub const NO_PROJECT_FOLDER: &str = "Sin proyecto";
+
 pub fn system_env(key: &str) -> Option<String> {
     std::env::var(key).ok()
 }

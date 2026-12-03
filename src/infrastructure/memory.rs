@@ -22,6 +22,7 @@ fn lock<T>(m: &Mutex<T>) -> StoreResult<std::sync::MutexGuard<'_, T>> {
 struct EventsInner {
     events: Vec<Event>,
     keys: HashSet<String>,
+    last_id: i64,
 }
 
 #[derive(Default)]
@@ -35,8 +36,9 @@ impl EventStore for InMemoryEventStore {
         if !inner.keys.insert(event.dedupe_key.clone()) {
             return Ok(AppendOutcome::Duplicate);
         }
+        inner.last_id += 1;
         let stored = Event {
-            id: EventId(inner.events.len() as i64 + 1),
+            id: EventId(inner.last_id),
             data: event.clone(),
         };
         inner.events.push(stored.clone());
@@ -80,6 +82,20 @@ impl EventStore for InMemoryEventStore {
         tail.reverse();
         Ok(tail)
     }
+
+    fn delete_session(&self, session: &SessionId) -> StoreResult<usize> {
+        let mut inner = lock(&self.inner)?;
+        let EventsInner { events, keys, .. } = &mut *inner;
+        let before = events.len();
+        events.retain(|e| {
+            let keep = &e.data.session_id != session;
+            if !keep {
+                keys.remove(&e.data.dedupe_key);
+            }
+            keep
+        });
+        Ok(before - events.len())
+    }
 }
 
 #[derive(Default)]
@@ -106,17 +122,22 @@ impl SessionStore for InMemorySessionStore {
         });
         Ok(all)
     }
+
+    fn delete(&self, id: &SessionId) -> StoreResult<bool> {
+        Ok(lock(&self.sessions)?.remove(id).is_some())
+    }
 }
 
 #[derive(Default)]
 pub struct InMemoryAttentionStore {
     items: Mutex<Vec<AttentionItem>>,
+    last_id: AtomicI64,
 }
 
 impl AttentionStore for InMemoryAttentionStore {
     fn raise(&self, item: &NewAttention) -> StoreResult<AttentionId> {
         let mut items = lock(&self.items)?;
-        let id = AttentionId(items.len() as i64 + 1);
+        let id = AttentionId(self.last_id.fetch_add(1, Ordering::SeqCst) + 1);
         items.push(AttentionItem {
             id,
             session_id: item.session_id.clone(),
@@ -169,6 +190,13 @@ impl AttentionStore for InMemoryAttentionStore {
             count += 1;
         }
         Ok(count)
+    }
+
+    fn delete_session(&self, session: &SessionId) -> StoreResult<usize> {
+        let mut items = lock(&self.items)?;
+        let before = items.len();
+        items.retain(|i| &i.session_id != session);
+        Ok(before - items.len())
     }
 }
 

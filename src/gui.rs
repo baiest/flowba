@@ -209,6 +209,27 @@ fn status_label(status: SessionStatus) -> &'static str {
     }
 }
 
+/// Confirmation text for "Eliminar"; `None` if the session is unknown.
+pub fn delete_warning(
+    sessions: &[Session],
+    labels: &HashMap<SessionId, String>,
+    selected: &str,
+) -> Option<String> {
+    let s = sessions.iter().find(|s| s.id.as_str() == selected)?;
+    let label = labels
+        .get(&s.id)
+        .cloned()
+        .unwrap_or_else(|| short_id(&s.id));
+    let mut text = format!(
+        "¿Eliminar «{label}» de Flowba? Se borra su timeline y sus pendientes. El historial de Claude Code no se toca: podrás retomarla con «claude --resume {}».",
+        s.id.as_str()
+    );
+    if s.status != SessionStatus::Done {
+        text.push_str(" Parece seguir abierta: si continúa, volverá a aparecer.");
+    }
+    Some(text)
+}
+
 /// Line shown under the timeline header after opening a terminal.
 pub fn launch_note(
     cwd: &Path,
@@ -500,6 +521,25 @@ mod tests {
 
         assert_eq!(continue_target(&list, ""), None);
         assert_eq!(continue_target(&list, "nope"), None);
+    }
+
+    #[test]
+    fn delete_asks_with_the_label_and_how_to_resume() {
+        let mut list = sessions();
+        list.push(session("s-done", "api", SessionStatus::Done, T0));
+        let t = sample_timeline();
+        let labels = session_labels(&list, &t);
+
+        let done = delete_warning(&list, &labels, "s-done").unwrap();
+        assert!(done.contains("api · sesión s-done"), "{done}");
+        assert!(done.contains("claude --resume s-done"), "{done}");
+        assert!(!done.contains("abierta"), "{done}");
+
+        let open = delete_warning(&list, &labels, "s-api").unwrap();
+        assert!(open.contains("abierta"), "{open}");
+
+        assert_eq!(delete_warning(&list, &labels, "nope"), None);
+        assert_eq!(delete_warning(&list, &labels, ""), None);
     }
 
     #[test]

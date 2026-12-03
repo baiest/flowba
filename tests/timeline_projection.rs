@@ -271,3 +271,38 @@ fn ui_labels_are_stable() {
     assert_eq!(EntryKind::Intention.label(), "intención");
     assert_eq!(EntryKind::Session.label(), "sesión");
 }
+
+#[test]
+fn forgetting_a_session_keeps_the_others_working() {
+    let mut f = Feed::new();
+    f.push(&common::prompt("s1", "arregla el login"));
+    f.push(&common::pre_bash("s1", "t1", "ls"));
+    f.push(&common::prompt("s2", "escribe tests"));
+    f.push(&common::pre_bash("s2", "t2", "cargo test"));
+
+    assert!(f.timeline.forget(&SessionId::new("s1").unwrap()));
+    assert!(f.entries().iter().all(|e| e.session_id.as_str() == "s2"));
+    assert_eq!(
+        f.timeline.session_title(&SessionId::new("s1").unwrap()),
+        None
+    );
+    assert_eq!(
+        f.timeline.session_title(&SessionId::new("s2").unwrap()),
+        Some("escribe tests")
+    );
+
+    // s2's running call still pairs with its finish after the reindex
+    f.push(&common::post_bash("s2", "t2", "cargo test", "ok"));
+    let bash: Vec<_> = f
+        .entries()
+        .iter()
+        .filter(|e| e.kind == EntryKind::Tool)
+        .collect();
+    assert_eq!(bash.len(), 1);
+    assert_eq!(bash[0].status, EntryStatus::Done);
+
+    assert!(
+        !f.timeline.forget(&SessionId::new("s1").unwrap()),
+        "nothing left"
+    );
+}

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use flowba::infrastructure::paths::{claude_settings_path, data_dir, db_path};
+use flowba::infrastructure::paths::{claude_settings_path, data_dir, db_path, no_project_dir};
 
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     let map: HashMap<String, String> = pairs
@@ -61,4 +61,18 @@ fn claude_settings_live_under_the_home_dir() {
         )
     );
     assert_eq!(claude_settings_path(env(&[])), None);
+}
+
+#[test]
+fn sessions_without_a_project_share_one_visible_folder() {
+    let e = env(&[("USERPROFILE", r"C:\Users\dev")]);
+    assert_eq!(
+        no_project_dir(&e),
+        Some(
+            PathBuf::from(r"C:\Users\dev")
+                .join("Flowba")
+                .join("Sin proyecto")
+        )
+    );
+    assert_eq!(no_project_dir(env(&[])), None);
 }
