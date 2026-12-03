@@ -2093,6 +2093,7 @@ export component AppWindow inherits Window {
                     font-weight: 600;
                     vertical-alignment: center;
                     overflow: elide;
+                    horizontal-stretch: 0;
                 }
                 if root.renaming: VerticalLayout {
                     alignment: center;
@@ -2109,6 +2110,17 @@ export component AppWindow inherits Window {
                     alignment: center;
                     Pill { label: root.timeline.length + " eventos"; }
                 }
+                Rectangle { horizontal-stretch: 1; }
+                if root.selected-session == "": HorizontalLayout {
+                    spacing: 6px;
+                    Chip { label: "Todo"; active: root.filter == "all"; clicked => { root.set-filter("all"); } }
+                    Chip { label: "Herramientas"; active: root.filter == "tool"; clicked => { root.set-filter("tool"); } }
+                    Chip { label: "Permisos"; active: root.filter == "permission"; clicked => { root.set-filter("permission"); } }
+                    Chip { label: "Errores"; active: root.filter == "error"; clicked => { root.set-filter("error"); } }
+                }
+            }
+            if root.selected-session != "": HorizontalLayout {
+                spacing: 8px;
                 if root.selected-session != "" && !root.draft && !root.live: VerticalLayout {
                     alignment: center;
                     PrimaryButton {
@@ -2152,13 +2164,6 @@ export component AppWindow inherits Window {
                     }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                if root.selected-session == "": HorizontalLayout {
-                    spacing: 6px;
-                    Chip { label: "Todo"; active: root.filter == "all"; clicked => { root.set-filter("all"); } }
-                    Chip { label: "Herramientas"; active: root.filter == "tool"; clicked => { root.set-filter("tool"); } }
-                    Chip { label: "Permisos"; active: root.filter == "permission"; clicked => { root.set-filter("permission"); } }
-                    Chip { label: "Errores"; active: root.filter == "error"; clicked => { root.set-filter("error"); } }
-                }
             }
 
             if root.continue-warning != "": Rectangle {
