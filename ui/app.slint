@@ -2467,10 +2467,10 @@ export component AppWindow inherits Window {
                 stop => { root.interrupt-live(); }
             }
         }
-        Rectangle { width: 1px; background: Theme.outline-variant; }
+        if !root.changes-open: Rectangle { width: 1px; background: Theme.outline-variant; }
 
-        // ---- Right: attention inbox ----
-        Rectangle {
+        // ---- Right: attention inbox (hidden in Cambios, which wants the room) ----
+        if !root.changes-open: Rectangle {
             width: 320px;
             background: Theme.surface;
             VerticalLayout {
