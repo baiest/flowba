@@ -9,5 +9,6 @@ pub mod overview;
 pub mod poller;
 pub mod ports;
 pub mod timeline;
+pub mod titles;
 pub mod update;
 pub mod view;

@@ -68,6 +68,10 @@ fn main() -> ExitCode {
 // ---------- Hook mode ----------
 
 fn run_hook_mode() {
+    // The headless call Flowba makes to name sessions is not a session.
+    if std::env::var_os(flowba::infrastructure::claude_titles::INTERNAL_ENV).is_some() {
+        return;
+    }
     let dir = data_dir(system_env);
     // A panic must not surface as a hook failure in Claude Code.
     let log_dir = dir.clone();

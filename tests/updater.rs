@@ -143,3 +143,14 @@ fn turn_notifications_default_on_after_30_seconds_and_can_be_turned_off() {
     std::fs::write(&path, r#"{"notify_after_secs": 120}"#).unwrap();
     assert_eq!(Preferences::load(&path).notify_after_secs(), 120);
 }
+
+#[test]
+fn generated_titles_are_off_until_turned_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preferences.json");
+    let mut prefs = Preferences::load(&path);
+    assert!(!prefs.generate_titles());
+    prefs.set_generate_titles(true);
+    prefs.save().unwrap();
+    assert!(Preferences::load(&path).generate_titles());
+}

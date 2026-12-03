@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,7 +26,11 @@ use flowba::application::overview::{
 use flowba::application::poller::StorePoller;
 use flowba::application::ports::{AttentionStore, Clock, EventStore, SessionStore};
 use flowba::application::timeline::Timeline;
-use flowba::domain::{AttentionId, AttentionItem, SessionId};
+use flowba::application::titles::{
+    TITLE_MAX_CHARS, TitleRefresher, TitleRequest, generate_and_store,
+};
+use flowba::domain::{AttentionId, AttentionItem, Session, SessionId, TitleSource};
+use flowba::infrastructure::claude_titles::ClaudeTitleGenerator;
 use flowba::infrastructure::clock::SystemClock;
 use flowba::infrastructure::desktop;
 use flowba::infrastructure::github_releases::GitHubReleases;
@@ -117,6 +122,9 @@ struct Screen {
     updates: UpdateFlow,
     prefs_path: PathBuf,
     finishes: RefCell<FinishNotifier>,
+    titles: RefCell<TitleRefresher>,
+    /// Requests for the thread that asks Claude Code for session names.
+    title_requests: Sender<(SessionId, TitleRequest)>,
 }
 
 impl Screen {
@@ -333,7 +341,9 @@ impl Screen {
             gui::inbox_rows(&pending, &cards, &labels, &timeline, offset),
         );
         self.notify_new_attention(&app, &pending);
-        self.notify_finished_turns(&app, &cards, &timeline);
+        let prefs = Preferences::load(&self.prefs_path);
+        self.notify_finished_turns(&app, &prefs, &cards, &timeline);
+        self.request_titles(&prefs, &sessions, &timeline);
 
         gui::sync_in_place(
             &self.sidebar,
@@ -399,14 +409,31 @@ impl Screen {
                 .into(),
         );
         app.set_detail_headline(card.map(|c| c.headline.clone()).unwrap_or_default().into());
+        app.set_detail_title(card.map(|c| c.title.clone()).unwrap_or_default().into());
         app.set_detail_cwd(card.map(|c| c.cwd.clone()).unwrap_or_default().into());
         app.set_detail_activity(activity.into());
     }
 
+    /// Hands sessions that are due for a generated name to the worker (only
+    /// when the person turned that on).
+    fn request_titles(&self, prefs: &Preferences, sessions: &[Session], timeline: &Timeline) {
+        if !prefs.generate_titles() {
+            return;
+        }
+        for request in self.titles.borrow_mut().due(sessions, timeline) {
+            let _ = self.title_requests.send(request);
+        }
+    }
+
     /// Flashes the taskbar button when a long turn ends while Flowba is in
     /// the background (if the user did not turn this off).
-    fn notify_finished_turns(&self, app: &AppWindow, cards: &[SessionCard], timeline: &Timeline) {
-        let prefs = Preferences::load(&self.prefs_path);
+    fn notify_finished_turns(
+        &self,
+        app: &AppWindow,
+        prefs: &Preferences,
+        cards: &[SessionCard],
+        timeline: &Timeline,
+    ) {
         let finished =
             self.finishes
                 .borrow_mut()
@@ -437,6 +464,28 @@ impl Screen {
     }
 }
 
+/// Asks Claude Code for names one at a time, off the UI thread. A failure
+/// only means the session keeps the name it has.
+fn spawn_title_worker(
+    sessions: Arc<dyn SessionStore>,
+    work_dir: PathBuf,
+) -> Sender<(SessionId, TitleRequest)> {
+    let (tx, rx) = channel::<(SessionId, TitleRequest)>();
+    std::thread::spawn(move || {
+        let generator = ClaudeTitleGenerator::new(work_dir);
+        for (id, request) in rx {
+            let _ = generate_and_store(
+                &generator,
+                &*sessions,
+                &id,
+                &request,
+                SystemClock.now_millis(),
+            );
+        }
+    });
+    tx
+}
+
 fn show_launch(app: &AppWindow, note: String, ok: bool) {
     app.set_launch_ok(ok);
     app.set_launch_note(note.into());
@@ -457,6 +506,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let app = AppWindow::new()?;
     let stores = open_stores();
+    let title_requests = spawn_title_worker(stores.sessions.clone(), data.join("titles"));
 
     // Observer wiring: the poller is the event source, the timeline feed
     // keeps the in-memory projection the screen renders.
@@ -491,10 +541,16 @@ fn main() -> Result<(), slint::PlatformError> {
         updates: UpdateFlow::start(Arc::new(GitHubReleases::default()), install.clone(), &data),
         prefs_path: data.join(PREFERENCES_FILE),
         finishes: RefCell::default(),
+        titles: RefCell::new(TitleRefresher::new(SystemClock.now_millis())),
+        title_requests,
     });
     app.set_version(flowba::VERSION.into());
     app.set_check_updates(screen.updates.checks_enabled());
-    app.set_notify_finished(Preferences::load(&screen.prefs_path).notify_finished());
+    {
+        let prefs = Preferences::load(&screen.prefs_path);
+        app.set_notify_finished(prefs.notify_finished());
+        app.set_generate_titles(prefs.generate_titles());
+    }
     app.set_data_path(db_path(system_env).display().to_string().into());
 
     // After an update the registered hook is the previous version's: an
@@ -521,6 +577,38 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             if let Some(app) = screen.app.upgrade() {
                 screen.updates.check_now(&app);
+            }
+        }
+    });
+    app.on_rename_session({
+        let screen = screen.clone();
+        move |session_id, title| {
+            let title = title.trim();
+            if let (Ok(id), false) = (SessionId::new(session_id.as_str()), title.is_empty()) {
+                let title: String = title.chars().take(TITLE_MAX_CHARS).collect();
+                let _ = screen.sessions.set_title(
+                    &id,
+                    &title,
+                    TitleSource::User,
+                    screen.clock.now_millis(),
+                );
+            }
+            screen.refresh(true);
+        }
+    });
+    app.on_set_generate_titles({
+        let screen = screen.clone();
+        move |on| {
+            let mut prefs = Preferences::load(&screen.prefs_path);
+            prefs.set_generate_titles(on);
+            if let Err(e) = prefs.save()
+                && let Some(app) = screen.app.upgrade()
+            {
+                show_launch(
+                    &app,
+                    format!("No se pudo guardar la preferencia: {e}"),
+                    false,
+                );
             }
         }
     });
@@ -605,6 +693,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     app.set_continue_warning("".into());
                     app.set_delete_warning("".into());
                     app.set_show_activity(false);
+                    app.set_renaming(false);
                 }
                 app.set_selected_session(session_id.clone());
                 screen.mark_seen(session_id.as_str(), screen.clock.now_millis());

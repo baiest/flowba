@@ -81,6 +81,32 @@ fn hook_keeps_the_title_and_the_final_message() {
 }
 
 #[test]
+fn the_headless_title_call_is_not_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flowba-hook"))
+        .env("FLOWBA_DATA_DIR", dir.path())
+        .env_remove("FLOWBA_DB")
+        .env("FLOWBA_INTERNAL", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(common::session_start("internal").as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_silent_success(&out);
+    assert!(
+        !dir.path().join("flowba.db").exists(),
+        "nothing recorded for Flowba's own call"
+    );
+}
+
+#[test]
 fn duplicate_delivery_is_stored_once() {
     let dir = tempfile::tempdir().unwrap();
     let raw = common::pre_bash("e2e", "t1", "ls");

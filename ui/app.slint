@@ -508,6 +508,40 @@ component SidebarEntry inherits Rectangle {
     }
 }
 
+// Inline editor for a session's name: Enter saves, Esc cancels.
+component RenameBox inherits Rectangle {
+    in property <string> initial;
+    callback accepted(string);
+    callback cancelled();
+
+    height: 32px;
+    min-width: 260px;
+    border-radius: 8px;
+    background: Theme.container;
+    border-width: 1px;
+    border-color: Theme.primary.transparentize(0.5);
+
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.initial;
+        color: Theme.on-surface;
+        font-size: 14px;
+        vertical-alignment: center;
+        single-line: true;
+        init => { self.focus(); self.select-all(); }
+        accepted => { root.accepted(self.text); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
 component SearchBox inherits Rectangle {
     in-out property <string> text;
     callback edited(string);
@@ -1017,6 +1051,7 @@ component SettingsView inherits VerticalLayout {
     in property <string> version;
     in property <bool> check-updates;
     in property <bool> notify-finished;
+    in property <bool> generate-titles;
     in property <string> update-state;
     in property <string> update-version;
     in property <string> update-detail;
@@ -1027,6 +1062,7 @@ component SettingsView inherits VerticalLayout {
     callback disconnect-hook();
     callback set-check-updates(bool);
     callback set-notify-finished(bool);
+    callback set-generate-titles(bool);
     callback check-now();
     callback install-update();
     callback open-data-folder();
@@ -1105,6 +1141,32 @@ component SettingsView inherits VerticalLayout {
                         }
                         Hint {
                             text: "Parpadea el botón de la barra de tareas si Flowba está en segundo plano y el turno duró más de 30 segundos. El aviso queda en «Requiere atención» hasta que abras la sesión.";
+                        }
+                    }
+                }
+            }
+
+            SettingsCard {
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            on: root.generate-titles;
+                            toggled(on) => { root.set-generate-titles(on); }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: "Nombrar las sesiones con Claude";
+                            color: Theme.on-surface;
+                            font-size: 12px;
+                            font-weight: 500;
+                        }
+                        Hint {
+                            text: "Tras cada turno terminado, Flowba le pide a Claude Code (modelo pequeño, con tu sesión y tu cuota) un nombre de 3 a 6 palabras y lo renueva cada 10 mensajes. Envía a Anthropic fragmentos de la conversación, igual que tus sesiones normales. Un nombre que escribas tú nunca se cambia. Desactivado, se usa el título de Claude Code o tu primer mensaje.";
                         }
                     }
                 }
@@ -1387,6 +1449,11 @@ export component AppWindow inherits Window {
     in-out property <string> selected-session;
     in-out property <string> filter: "all";
     in property <string> timeline-title: "Timeline global";
+    in property <string> detail-title;
+    in-out property <bool> renaming;
+    in-out property <bool> generate-titles;
+    callback rename-session(string, string);
+    callback set-generate-titles(bool);
     in property <int> total-sessions;
     in property <int> count-active;
     in property <int> count-waiting;
@@ -1533,6 +1600,7 @@ export component AppWindow inherits Window {
             version: root.version;
             check-updates: root.check-updates;
             notify-finished: root.notify-finished;
+            generate-titles: root.generate-titles;
             update-state: root.update-state;
             update-version: root.update-version;
             update-detail: root.update-detail;
@@ -1543,6 +1611,7 @@ export component AppWindow inherits Window {
             disconnect-hook => { root.disconnect-hook(); }
             set-check-updates(on) => { root.set-check-updates(on); }
             set-notify-finished(on) => { root.set-notify-finished(on); }
+            set-generate-titles(on) => { root.set-generate-titles(on); }
             check-now => { root.check-updates-now(); }
             install-update => { root.install-update(); }
             open-data-folder => { root.open-data-folder(); }
@@ -1600,13 +1669,24 @@ export component AppWindow inherits Window {
 
             HorizontalLayout {
                 spacing: 12px;
-                Text {
+                if !root.renaming: Text {
                     text: root.timeline-title;
                     color: Theme.on-surface;
                     font-size: 18px;
                     font-weight: 600;
                     vertical-alignment: center;
                     overflow: elide;
+                }
+                if root.renaming: VerticalLayout {
+                    alignment: center;
+                    RenameBox {
+                        initial: root.detail-title;
+                        accepted(text) => {
+                            root.renaming = false;
+                            root.rename-session(root.selected-session, text);
+                        }
+                        cancelled => { root.renaming = false; }
+                    }
                 }
                 VerticalLayout {
                     alignment: center;
@@ -1624,6 +1704,13 @@ export component AppWindow inherits Window {
                     GhostButton {
                         text: "Nueva sesión aquí";
                         clicked => { root.new-session(root.detail-cwd); }
+                    }
+                }
+                if root.selected-session != "" && !root.renaming: VerticalLayout {
+                    alignment: center;
+                    GhostButton {
+                        text: "Renombrar";
+                        clicked => { root.renaming = true; }
                     }
                 }
                 if root.selected-session != "": VerticalLayout {

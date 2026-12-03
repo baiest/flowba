@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 pub const PREFERENCES_FILE: &str = "preferences.json";
 const CHECK_UPDATES: &str = "check_updates";
+const GENERATE_TITLES: &str = "generate_titles";
 const NOTIFY_FINISHED: &str = "notify_finished";
 const NOTIFY_AFTER_SECS: &str = "notify_after_secs";
 /// A turn shorter than this does not nag.
@@ -49,6 +50,19 @@ impl Preferences {
             .get(CHECK_UPDATES)
             .and_then(Value::as_bool)
             .unwrap_or(true)
+    }
+
+    /// Let Claude Code write session names (headless `claude -p`); off unless
+    /// turned on, because it uses the person's own Claude quota.
+    pub fn generate_titles(&self) -> bool {
+        self.doc
+            .get(GENERATE_TITLES)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn set_generate_titles(&mut self, on: bool) {
+        self.doc.insert(GENERATE_TITLES.into(), Value::Bool(on));
     }
 
     /// Nudge when a turn finishes while Flowba is in the background; on
