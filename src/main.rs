@@ -22,8 +22,7 @@ use flowba::application::live::PermissionPrompt;
 use flowba::application::observer::EventBus;
 use flowba::application::observers::TimelineFeed;
 use flowba::application::overview::{
-    FinishNotifier, Need, SessionCard, activity_text_es, build_cards, filter_cards,
-    summarize_latest_turn,
+    Activity, FinishNotifier, Need, SessionCard, build_cards, filter_cards, summarize_latest_turn,
 };
 use flowba::application::poller::StorePoller;
 use flowba::application::ports::{AttentionStore, Clock, EventStore, SessionStore};
@@ -441,9 +440,7 @@ impl Screen {
     fn show_detail(&self, app: &AppWindow, cards: &[SessionCard], timeline: &Timeline) {
         let selected = app.get_selected_session();
         let card = cards.iter().find(|c| c.id.as_str() == selected.as_str());
-        let activity = card
-            .map(|c| activity_text_es(&summarize_latest_turn(timeline, &c.id)))
-            .unwrap_or_default();
+        let summary = card.map(|c| summarize_latest_turn(timeline, &c.id));
         app.set_detail_message(
             card.and_then(|c| c.last_message.clone())
                 .unwrap_or_default()
@@ -452,7 +449,15 @@ impl Screen {
         app.set_detail_headline(card.map(|c| c.headline.clone()).unwrap_or_default().into());
         app.set_detail_title(card.map(|c| c.title.clone()).unwrap_or_default().into());
         app.set_detail_cwd(card.map(|c| c.cwd.clone()).unwrap_or_default().into());
-        app.set_detail_activity(activity.into());
+        let count = |n: Option<u32>| i32::try_from(n.unwrap_or(0)).unwrap_or(i32::MAX);
+        app.set_detail_edits(count(summary.map(|s| s.files_edited)));
+        app.set_detail_commands(count(summary.map(|s| s.commands)));
+        app.set_detail_reads(count(summary.map(|s| s.reads)));
+        app.set_detail_errors(count(summary.map(|s| s.errors)));
+        let activity = card.map_or(Activity::Idle, |c| c.activity);
+        app.set_detail_kind(activity.as_ui().into());
+        app.set_detail_label(activity.label_es().into());
+        app.set_detail_tool("".into());
         self.show_live(app, &selected);
     }
 
@@ -498,6 +503,15 @@ impl Screen {
             "Lista. Escribe tu siguiente mensaje.".to_string()
         };
         app.set_detail_headline(headline.into());
+        app.set_detail_tool(view.tool.clone().unwrap_or_default().into());
+        // What it is doing right now, ahead of what the hooks last said.
+        if view.permission.is_some() {
+            app.set_detail_kind("waiting".into());
+            app.set_detail_label(Activity::Waiting.label_es().into());
+        } else if view.busy && app.get_detail_kind() == "idle" {
+            app.set_detail_kind("thinking".into());
+            app.set_detail_label(Activity::Thinking.label_es().into());
+        }
         if app.get_detail_cwd().is_empty() {
             app.set_detail_cwd(view.cwd.display().to_string().into());
         }
@@ -849,6 +863,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     app.set_delete_warning("".into());
                     app.set_show_activity(false);
                     app.set_renaming(false);
+                    app.set_message_expanded(false);
                 }
                 app.set_selected_session(session_id.clone());
                 screen.mark_seen(session_id.as_str(), screen.clock.now_millis());

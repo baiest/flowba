@@ -15,6 +15,11 @@ export struct SidebarRow {
     ago: string,
     status: string,
     need: string,
+    // What it is doing, as an icon: thinking | editing | running | reading |
+    // searching | waiting | error | done | idle.
+    activity: string,
+    // One or two words for the activity ("Editando").
+    label: string,
     session-id: string,
     // Unattended inbox items of this session.
     pending: int,
@@ -106,6 +111,14 @@ global Icons {
     out property <string> inbox: "M19 3H4.99c-1.11 0-1.98.89-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.11-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10z";
     out property <string> check-circle: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z";
     out property <string> settings: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z";
+    out property <string> edit: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z";
+    out property <string> terminal: "M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V8h16v10zm-2-1h-6v-2h6v2zM7.5 17l-1.41-1.41L8.67 13l-2.58-2.59L7.5 9l4 4-4 4z";
+    out property <string> eye: "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z";
+    out property <string> search: "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z";
+    out property <string> help: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75l-.9.92C13.45 12.9 13 13.5 13 15h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.26c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H8c0-2.21 1.79-4 4-4s4 1.79 4 4c0 .88-.36 1.68-.93 2.25z";
+    out property <string> error: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z";
+    out property <string> sparkle: "M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z";
+    out property <string> pause: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z";
     out property <string> stacks:"M12 2 2 7l10 5 10-5-10-5zm0 13-7.5-3.75L2 12.5l10 5 10-5-2.5-1.25L12 15zm0 5-7.5-3.75L2 17.5l10 5 10-5-2.5-1.25L12 20z";
 }
 
@@ -153,6 +166,83 @@ component StatusDot inherits Rectangle {
         border-radius: root.size / 2;
         background: Tone.status(root.status);
         animate background { duration: Theme.medium; }
+    }
+}
+
+// What a session is doing, as a colored icon in a soft circle. Working kinds
+// breathe; waiting for the person blinks faster; the rest are still.
+component ActivityBadge inherits Rectangle {
+    in property <string> kind;
+    in property <length> size: 24px;
+    property <color> tone: kind == "waiting" ? Theme.tertiary
+        : kind == "error" ? Theme.error
+        : kind == "done" ? Theme.primary
+        : kind == "idle" ? Theme.outline
+        : Theme.primary;
+    property <bool> working: kind == "thinking" || kind == "editing" || kind == "running"
+        || kind == "reading" || kind == "searching";
+    property <bool> calling: kind == "waiting";
+    property <int> period: calling ? 900 : 1600;
+    property <float> t: (working || calling) ? Math.mod(animation-tick() / 1ms, period) / period : 0;
+    property <float> wave: t < 0.5 ? t * 2 : (1 - t) * 2;
+
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: tone.transparentize(0.86 - (working || calling ? 0.1 * wave : 0));
+    animate background { duration: Theme.medium; }
+
+    Path {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: root.size * 0.56;
+        height: self.width;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tone;
+        opacity: (root.working || root.calling) ? 0.6 + 0.4 * root.wave : 1;
+        commands: root.kind == "editing" ? Icons.edit
+            : root.kind == "running" ? Icons.terminal
+            : root.kind == "reading" ? Icons.eye
+            : root.kind == "searching" ? Icons.search
+            : root.kind == "waiting" ? Icons.help
+            : root.kind == "error" ? Icons.error
+            : root.kind == "done" ? Icons.check-circle
+            : root.kind == "idle" ? Icons.pause
+            : Icons.sparkle;
+    }
+}
+
+// A count with its icon: "3 archivos editados" becomes a pencil and a 3.
+component ActivityChip inherits Rectangle {
+    in property <string> icon;
+    in property <int> count;
+    in property <color> tone: Theme.on-surface-variant;
+    height: 24px;
+    border-radius: 12px;
+    background: tone.transparentize(0.88);
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 5px;
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 13px;
+                height: 13px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                fill: root.tone;
+                commands: root.icon;
+            }
+        }
+        Text {
+            text: root.count;
+            color: root.tone;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
     }
 }
 
@@ -456,7 +546,7 @@ component SidebarEntry inherits Rectangle {
                 spacing: 8px;
                 VerticalLayout {
                     alignment: center;
-                    StatusDot { status: entry.status; }
+                    ActivityBadge { kind: entry.activity; size: 22px; }
                 }
                 Text {
                     text: entry.title;
@@ -483,20 +573,19 @@ component SidebarEntry inherits Rectangle {
                 }
             }
             HorizontalLayout {
-                padding-left: 16px;
+                padding-left: 30px;
                 Text {
-                    text: entry.headline;
+                    // Words only where the person must act; otherwise one word.
+                    text: entry.need == "needs-you" || entry.need == "finished" ? entry.headline : entry.label;
                     color: entry.need == "needs-you" ? Theme.tertiary
                         : entry.need == "finished" ? Theme.primary
                         : Theme.on-surface-variant;
                     font-size: 12px;
-                    wrap: word-wrap;
                     overflow: elide;
-                    max-height: 34px;
                 }
             }
             HorizontalLayout {
-                padding-left: 16px;
+                padding-left: 30px;
                 Text {
                     text: entry.project;
                     color: Theme.outline;
@@ -1504,7 +1593,14 @@ export component AppWindow inherits Window {
     // Selected session: its latest word, what its latest turn did, where it runs.
     in property <string> detail-message;
     in property <string> detail-headline;
-    in property <string> detail-activity;
+    in property <string> detail-kind;
+    in property <string> detail-label;
+    in property <string> detail-tool;
+    in property <int> detail-edits;
+    in property <int> detail-commands;
+    in property <int> detail-reads;
+    in property <int> detail-errors;
+    in-out property <bool> message-expanded;
     in property <string> detail-cwd;
     in-out property <bool> show-activity;
     in-out property <string> selected-session;
@@ -1909,35 +2005,75 @@ export component AppWindow inherits Window {
                     padding: 16px;
                     spacing: 10px;
                     alignment: start;
-                    SectionLabel {
-                        text: root.detail-message != "" ? "ÚLTIMO MENSAJE DE CLAUDE" : "ESTADO";
+                    // What it is doing, at a glance: big icon, one word, counts.
+                    HorizontalLayout {
+                        spacing: 12px;
+                        ActivityBadge { kind: root.detail-kind; size: 40px; }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: root.detail-label;
+                                color: root.detail-kind == "waiting" ? Theme.tertiary
+                                    : root.detail-kind == "error" ? Theme.error
+                                    : Theme.on-surface;
+                                font-size: 16px;
+                                font-weight: 600;
+                            }
+                            if root.detail-tool != "": Text {
+                                text: root.detail-tool;
+                                color: Theme.outline;
+                                font-family: Theme.mono;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+                            if root.detail-edits > 0: VerticalLayout { alignment: center; ActivityChip { icon: Icons.edit; count: root.detail-edits; tone: Theme.primary; } }
+                            if root.detail-commands > 0: VerticalLayout { alignment: center; ActivityChip { icon: Icons.terminal; count: root.detail-commands; tone: Theme.secondary; } }
+                            if root.detail-reads > 0: VerticalLayout { alignment: center; ActivityChip { icon: Icons.eye; count: root.detail-reads; } }
+                            if root.detail-errors > 0: VerticalLayout { alignment: center; ActivityChip { icon: Icons.error; count: root.detail-errors; tone: Theme.error; } }
+                        }
                     }
-                    if root.detail-message != "": Rectangle {
-                        // Fits the text, up to a limit; longer messages scroll.
-                        height: min(220px, message-box.preferred-height);
-                        ScrollView {
-                            message-box := VerticalLayout {
-                                alignment: start;
-                                Text {
-                                    text: root.detail-message;
-                                    color: Theme.on-surface;
-                                    font-size: 13px;
-                                    wrap: word-wrap;
-                                }
+                    // Claude's last words, two lines until asked for more.
+                    if root.detail-message != "": VerticalLayout {
+                        spacing: 4px;
+                        Rectangle {
+                            clip: true;
+                            height: min(root.message-expanded ? 220px : 38px, message-text.preferred-height);
+                            animate height { duration: Theme.medium; easing: ease-out; }
+                            message-text := Text {
+                                width: parent.width;
+                                y: 0;
+                                text: root.detail-message;
+                                color: Theme.on-surface;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                        }
+                        if root.detail-message.character-count > 110 || root.message-expanded: Rectangle {
+                            height: 18px;
+                            Text {
+                                width: parent.width;
+                                horizontal-alignment: left;
+                                text: root.message-expanded ? "Ver menos" : "Ver todo";
+                                color: more-touch.has-hover ? Theme.on-surface : Theme.on-surface-variant;
+                                font-size: 12px;
+                                font-weight: 500;
+                            }
+                            more-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.message-expanded = !root.message-expanded; }
                             }
                         }
                     }
-                    if root.detail-message == "": Text {
+                    if root.detail-message == "" && root.detail-headline != "": Text {
                         text: root.detail-headline;
                         color: Theme.on-surface-variant;
                         font-size: 13px;
-                        wrap: word-wrap;
-                    }
-                    if root.detail-activity != "": Text {
-                        text: "Último turno: " + root.detail-activity;
-                        color: Theme.outline;
-                        font-family: Theme.mono;
-                        font-size: 11px;
                         wrap: word-wrap;
                     }
                     Rectangle { height: 1px; background: Theme.outline-variant; }
@@ -1973,6 +2109,10 @@ export component AppWindow inherits Window {
                   HorizontalLayout {
                       padding: 12px;
                       spacing: 10px;
+                      VerticalLayout {
+                          alignment: center;
+                          ActivityBadge { kind: "waiting"; size: 28px; }
+                      }
                       Text {
                           horizontal-stretch: 1;
                           text: "Claude quiere: " + root.live-permission;

@@ -133,6 +133,8 @@ pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
             ago: c.ago.as_str().into(),
             status: c.status.as_str().into(),
             need: c.need.as_ui().into(),
+            activity: c.activity.as_ui().into(),
+            label: c.activity.label_es().into(),
             session_id: c.id.as_str().into(),
             pending: i32::try_from(c.pending).unwrap_or(i32::MAX),
             cwd: c.cwd.as_str().into(),
