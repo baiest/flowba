@@ -106,6 +106,9 @@ fn local_offset_secs() -> i32 {
 }
 
 /// UI state that lives on the Slint thread.
+/// How often the open Cambios view re-reads `git diff`.
+const CHANGES_EVERY: Duration = Duration::from_secs(2);
+
 struct Screen {
     app: slint::Weak<AppWindow>,
     timeline: Arc<Mutex<Timeline>>,
@@ -133,6 +136,10 @@ struct Screen {
     /// The answer of the running `git diff`, if any.
     changes_rx: RefCell<Option<Receiver<ChangesResult>>>,
     change_data: RefCell<Vec<FileChange>>,
+    /// The file whose diff is shown, so a refresh keeps it.
+    change_path: RefCell<String>,
+    /// When `git diff` last started; the open view re-asks every few seconds.
+    changes_at: Cell<Option<std::time::Instant>>,
     change_files: Rc<VecModel<ChangeFile>>,
     change_lines: Rc<VecModel<DiffRow>>,
     /// Folders folded in the sidebar (by working directory).
@@ -229,12 +236,27 @@ impl Screen {
         }
     }
 
-    /// "Cambios": asks git for what differs in the session's folder. It runs
-    /// on its own thread; `poll_changes` picks the answer up.
+    /// "Cambios": shows the view and asks git for what differs in the
+    /// session's folder.
     fn open_changes(&self) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
+        self.change_data.borrow_mut().clear();
+        self.change_path.borrow_mut().clear();
+        self.change_files.set_vec(Vec::new());
+        self.change_lines.set_vec(Vec::new());
+        app.set_changes_error("".into());
+        app.set_changes_loading(true);
+        app.set_changes_open(true);
+        self.ask_git(&app);
+    }
+
+    /// Starts `git diff` on its own thread; `poll_changes` picks the answer up.
+    fn ask_git(&self, app: &AppWindow) {
+        if self.changes_rx.borrow().is_some() {
+            return;
+        }
         let selected = app.get_selected_session().to_string();
         let cwd = match self.live.view(&selected) {
             Some(view) => Some(view.cwd),
@@ -250,15 +272,27 @@ impl Screen {
             return;
         };
         app.set_changes_folder(cwd.display().to_string().into());
-        app.set_changes_error("".into());
-        app.set_changes_loading(true);
-        app.set_changes_open(true);
+        self.changes_at.set(Some(std::time::Instant::now()));
         let source = self.changes.clone();
         let (tx, rx) = channel();
         *self.changes_rx.borrow_mut() = Some(rx);
         std::thread::spawn(move || {
             let _ = tx.send(source.changes(&cwd));
         });
+    }
+
+    /// While the view is open the changes follow the files on their own.
+    fn keep_changes_fresh(&self, app: &AppWindow) {
+        if !app.get_changes_open() {
+            return;
+        }
+        let due = self
+            .changes_at
+            .get()
+            .is_none_or(|at| at.elapsed() >= CHANGES_EVERY);
+        if due {
+            self.ask_git(app);
+        }
     }
 
     fn poll_changes(&self, app: &AppWindow) {
@@ -274,10 +308,27 @@ impl Screen {
         app.set_changes_loading(false);
         match answer {
             Ok(files) => {
-                self.change_files.set_vec(gui::change_files(&files));
-                *self.change_data.borrow_mut() = files;
                 app.set_changes_error("".into());
-                self.select_change(0);
+                if *self.change_data.borrow() == files {
+                    return;
+                }
+                self.change_files.set_vec(gui::change_files(&files));
+                let (added, removed) = gui::change_totals(&files);
+                app.set_changes_added(added);
+                app.set_changes_removed(removed);
+                let path = self.change_path.borrow().clone();
+                let keep = files.iter().position(|f| f.path == path);
+                // The open file is untouched: leave its lines (and scroll) alone.
+                let same_file = keep.is_some_and(|i| {
+                    self.change_data.borrow().iter().find(|f| f.path == path) == files.get(i)
+                });
+                *self.change_data.borrow_mut() = files;
+                match keep {
+                    Some(i) if same_file => {
+                        app.set_change_selected(i32::try_from(i).unwrap_or(0));
+                    }
+                    _ => self.select_change(keep.map_or(0, |i| i32::try_from(i).unwrap_or(0))),
+                }
             }
             Err(e) => {
                 self.change_data.borrow_mut().clear();
@@ -299,7 +350,9 @@ impl Screen {
             app.set_change_note("".into());
             return;
         };
+        *self.change_path.borrow_mut() = file.path.clone();
         let (rows, note) = gui::diff_rows(file);
+        app.set_change_width(gui::diff_width(&rows));
         self.change_lines.set_vec(rows);
         app.set_change_note(note.into());
     }
@@ -462,6 +515,7 @@ impl Screen {
             Vec::new()
         });
         self.poll_changes(&app);
+        self.keep_changes_fresh(&app);
         for (local, session) in self.live.pump() {
             if app.get_selected_session() == local.as_str() {
                 app.set_selected_session(session.as_str().into());
@@ -774,6 +828,8 @@ fn main() -> Result<(), slint::PlatformError> {
         changes: Arc::new(GitChanges),
         changes_rx: RefCell::default(),
         change_data: RefCell::default(),
+        change_path: RefCell::default(),
+        changes_at: Cell::new(None),
         change_files: Rc::new(VecModel::default()),
         change_lines: Rc::new(VecModel::default()),
         folded: RefCell::default(),

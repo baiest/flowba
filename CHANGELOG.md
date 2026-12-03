@@ -50,7 +50,7 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   Counts of edited files, commands, reads and errors are chips; Claude's last
   message is folded to two lines (**Ver todo**).
 - **Cambios**: a viewer for what changed in the code. Open it from the
-  **Cambios** button or the pencil chip; it lists every file that differs from
+  **Cambios** button or the pencil chip; it follows the files on its own and lists every file that differs from
   the last commit (untracked ones too) with +/- counts, and shows the selected
   file's diff with additions in green, removals in red and line numbers. It
   runs `git diff` on the session's folder (a worktree works too); nothing is

@@ -35,6 +35,8 @@ export struct SidebarRow {
 // renamed | binary.
 export struct ChangeFile {
     path: string,
+    name: string,
+    dir: string,
     kind: string,
     added: int,
     removed: int,
@@ -1212,8 +1214,8 @@ component Hint inherits Text {
     wrap: word-wrap;
 }
 
-// The changes of a session's folder: files on the left, the selected one's
-// diff on the right, additions green and removals red.
+// The changes of a session's folder, kept current while open: files on the
+// left, the selected one's diff on the right, additions green and removals red.
 component ChangesView inherits VerticalLayout {
     in property <string> folder;
     in property <string> error;
@@ -1222,8 +1224,11 @@ component ChangesView inherits VerticalLayout {
     in property <[DiffRow]> lines;
     in property <int> selected;
     in property <string> note;
+    in property <int> total-added;
+    in property <int> total-removed;
+    // Width the longest line needs, so wide code scrolls sideways.
+    in property <length> diff-width;
     callback select(int);
-    callback refresh();
     callback close();
 
     padding: 24px;
@@ -1231,23 +1236,20 @@ component ChangesView inherits VerticalLayout {
     horizontal-stretch: 1;
 
     HorizontalLayout {
-        spacing: 10px;
-        VerticalLayout {
-            alignment: center;
-            GhostButton { text: "← Volver"; clicked => { root.close(); } }
+        spacing: 12px;
+        VerticalLayout { alignment: center; GhostButton { text: "← Volver"; clicked => { root.close(); } } }
+        VerticalLayout { alignment: center; Text { text: "Cambios"; color: Theme.on-surface; font-size: 18px; font-weight: 600; } }
+        if root.files.length > 0: HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout { alignment: center; Text { text: root.files.length + (root.files.length == 1 ? " archivo" : " archivos"); color: Theme.on-surface-variant; font-size: 12px; } }
+            VerticalLayout { alignment: center; Text { text: "+" + root.total-added; color: Theme.primary; font-family: Theme.mono; font-size: 12px; font-weight: 600; } }
+            VerticalLayout { alignment: center; Text { text: "−" + root.total-removed; color: Theme.error; font-family: Theme.mono; font-size: 12px; font-weight: 600; } }
         }
+        Rectangle { horizontal-stretch: 1; }
         VerticalLayout {
             alignment: center;
-            Text { text: "Cambios"; color: Theme.on-surface; font-size: 18px; font-weight: 600; }
-        }
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            Text { text: root.folder; color: Theme.outline; font-family: Theme.mono; font-size: 11px; overflow: elide; }
-        }
-        VerticalLayout {
-            alignment: center;
-            GhostButton { text: "Actualizar"; clicked => { root.refresh(); } }
+            max-width: 340px;
+            Text { text: root.folder; color: Theme.outline; font-family: Theme.mono; font-size: 11px; overflow: elide; horizontal-alignment: right; }
         }
     }
 
@@ -1259,42 +1261,61 @@ component ChangesView inherits VerticalLayout {
         wrap: word-wrap;
     }
     if !root.loading && root.error == "" && root.files.length == 0: HorizontalLayout {
-        spacing: 10px;
+        spacing: 12px;
         alignment: start;
-        ActivityBadge { kind: "done"; size: 32px; }
-        VerticalLayout { alignment: center; Text { text: "Sin cambios"; color: Theme.on-surface; font-size: 15px; font-weight: 600; } }
+        ActivityBadge { kind: "done"; size: 36px; }
+        VerticalLayout {
+            alignment: center;
+            Text { text: "Sin cambios"; color: Theme.on-surface; font-size: 15px; font-weight: 600; }
+            Text { text: "El código coincide con el último commit."; color: Theme.outline; font-size: 12px; }
+        }
     }
 
     if !root.loading && root.error == "" && root.files.length > 0: HorizontalLayout {
-        spacing: 14px;
+        spacing: 12px;
         vertical-stretch: 1;
         Rectangle {
-            width: 250px;
+            width: 260px;
             ListView {
                 for f[i] in root.files: Rectangle {
-                    height: 34px;
-                    border-radius: 6px;
+                    height: 46px;
+                    border-radius: 8px;
                     background: i == root.selected ? Theme.container-high : file-touch.has-hover ? Theme.container : transparent;
+                    animate background { duration: Theme.fast; }
                     HorizontalLayout {
                         padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 6px;
-                        Rectangle {
-                            width: 3px;
-                            background: f.kind == "added" ? Theme.primary
-                                : f.kind == "deleted" ? Theme.error
-                                : Theme.secondary;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                border-radius: 6px;
+                                background: (f.kind == "added" ? Theme.primary : f.kind == "deleted" ? Theme.error : Theme.secondary).transparentize(0.82);
+                                Text {
+                                    text: f.kind == "added" ? "N" : f.kind == "deleted" ? "D" : f.kind == "renamed" ? "R" : f.kind == "binary" ? "B" : "M";
+                                    color: f.kind == "added" ? Theme.primary : f.kind == "deleted" ? Theme.error : Theme.secondary;
+                                    font-family: Theme.mono;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
                         }
-                        Text {
+                        VerticalLayout {
+                            alignment: center;
                             horizontal-stretch: 1;
-                            text: f.path;
-                            color: Theme.on-surface;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                            overflow: elide;
+                            spacing: 1px;
+                            Text { text: f.name; color: Theme.on-surface; font-size: 13px; font-weight: 500; overflow: elide; }
+                            if f.dir != "": Text { text: f.dir; color: Theme.outline; font-size: 10px; overflow: elide; }
                         }
-                        if f.added > 0: Text { text: "+" + f.added; color: Theme.primary; font-family: Theme.mono; font-size: 11px; vertical-alignment: center; }
-                        if f.removed > 0: Text { text: "−" + f.removed; color: Theme.error; font-family: Theme.mono; font-size: 11px; vertical-alignment: center; }
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: "+" + f.added; visible: f.added > 0; color: Theme.primary; font-family: Theme.mono; font-size: 10px; horizontal-alignment: right; }
+                            Text { text: "−" + f.removed; visible: f.removed > 0; color: Theme.error; font-family: Theme.mono; font-size: 10px; horizontal-alignment: right; }
+                        }
                     }
                     file-touch := TouchArea {
                         mouse-cursor: pointer;
@@ -1306,33 +1327,46 @@ component ChangesView inherits VerticalLayout {
         Rectangle {
             horizontal-stretch: 1;
             background: Theme.container-lowest;
-            border-radius: 8px;
+            border-radius: 10px;
             border-width: 1px;
             border-color: Theme.outline-variant;
             clip: true;
             VerticalLayout {
                 if root.note != "": HorizontalLayout {
-                    padding: 10px;
+                    padding: 12px;
                     Text { text: root.note; color: Theme.outline; font-size: 12px; }
                 }
                 ListView {
+                    content-width: max(self.visible-width, root.diff-width);
                     for l in root.lines: Rectangle {
-                        height: 20px;
-                        background: l.kind == "add" ? Theme.primary.transparentize(0.85)
-                            : l.kind == "del" ? Theme.error.transparentize(0.85)
-                            : l.kind == "hunk" ? Theme.secondary.transparentize(0.9)
+                        height: 21px;
+                        background: l.kind == "add" ? Theme.primary.transparentize(0.88)
+                            : l.kind == "del" ? Theme.error.transparentize(0.88)
+                            : l.kind == "hunk" ? Theme.secondary.transparentize(0.92)
                             : transparent;
                         HorizontalLayout {
-                            spacing: 8px;
-                            Text { width: 44px; text: l.old-no; color: Theme.outline; font-family: Theme.mono; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; }
-                            Text { width: 44px; text: l.new-no; color: Theme.outline; font-family: Theme.mono; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; }
+                            // Gutter: the two line numbers, a shade darker than the code.
+                            Rectangle {
+                                width: 96px;
+                                background: l.kind == "add" ? Theme.primary.transparentize(0.8)
+                                    : l.kind == "del" ? Theme.error.transparentize(0.8)
+                                    : Theme.surface-low;
+                                HorizontalLayout {
+                                    padding-right: 8px;
+                                    spacing: 6px;
+                                    Text { width: 38px; text: l.old-no; color: Theme.outline; font-family: Theme.mono; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { width: 38px; text: l.new-no; color: Theme.outline; font-family: Theme.mono; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; }
+                                }
+                            }
                             Text {
-                                width: 14px;
+                                width: 22px;
+                                vertical-alignment: center;
                                 text: l.kind == "add" ? "+" : l.kind == "del" ? "−" : "";
                                 color: l.kind == "add" ? Theme.primary : Theme.error;
                                 font-family: Theme.mono;
                                 font-size: 12px;
-                                vertical-alignment: center;
+                                font-weight: 700;
+                                horizontal-alignment: center;
                             }
                             Text {
                                 horizontal-stretch: 1;
@@ -1340,6 +1374,7 @@ component ChangesView inherits VerticalLayout {
                                 color: l.kind == "hunk" ? Theme.secondary : Theme.on-surface;
                                 font-family: Theme.mono;
                                 font-size: 12px;
+                                font-weight: l.kind == "hunk" ? 600 : 400;
                                 vertical-alignment: center;
                                 overflow: clip;
                             }
@@ -1758,6 +1793,9 @@ export component AppWindow inherits Window {
     in property <[ChangeFile]> change-files;
     in property <[DiffRow]> change-lines;
     in property <string> change-note;
+    in property <int> changes-added;
+    in property <length> change-width;
+    in property <int> changes-removed;
     in-out property <int> change-selected;
     callback open-changes();
     callback select-change(int);
@@ -1989,8 +2027,10 @@ export component AppWindow inherits Window {
             lines: root.change-lines;
             selected: root.change-selected;
             note: root.change-note;
+            total-added: root.changes-added;
+            diff-width: root.change-width;
+            total-removed: root.changes-removed;
             select(i) => { root.select-change(i); }
-            refresh => { root.open-changes(); }
             close => { root.changes-open = false; }
         }
 

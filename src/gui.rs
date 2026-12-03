@@ -340,11 +340,32 @@ pub fn change_files(files: &[FileChange]) -> Vec<ChangeFile> {
         .iter()
         .map(|f| ChangeFile {
             path: f.path.as_str().into(),
+            name: f.path.rsplit('/').next().unwrap_or(&f.path).into(),
+            dir: f.path.rsplit_once('/').map_or("", |(d, _)| d).into(),
             kind: kind_ui(f.kind).into(),
             added: i32::try_from(f.added).unwrap_or(i32::MAX),
             removed: i32::try_from(f.removed).unwrap_or(i32::MAX),
         })
         .collect()
+}
+
+/// Pixels the widest line needs: gutter, sign and monospace text.
+pub fn diff_width(rows: &[DiffRow]) -> f32 {
+    let longest = rows
+        .iter()
+        .map(|r| r.text.chars().count())
+        .max()
+        .unwrap_or(0);
+    // 96 gutter + 22 sign + 20 margin; 12px Consolas is about 6.8px a char.
+    138.0 + longest as f32 * 6.9
+}
+
+/// Lines added and removed across every file.
+pub fn change_totals(files: &[FileChange]) -> (i32, i32) {
+    let sum = |f: fn(&FileChange) -> u32| {
+        i32::try_from(files.iter().map(f).sum::<u32>()).unwrap_or(i32::MAX)
+    };
+    (sum(|f| f.added), sum(|f| f.removed))
 }
 
 /// The lines of one file's diff and a note when it was cut or has none.
