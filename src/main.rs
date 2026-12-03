@@ -387,7 +387,7 @@ impl Screen {
 
         gui::sync_in_place(
             &self.sidebar,
-            gui::card_rows(&filter_cards(&cards, &app.get_search())),
+            gui::grouped_rows(&filter_cards(&cards, &app.get_search())),
         );
         self.show_detail(&app, &cards, &timeline);
         let counts = gui::status_counts(&sessions);

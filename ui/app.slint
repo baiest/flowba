@@ -14,6 +14,8 @@ export struct SidebarRow {
     headline: string,
     ago: string,
     status: string,
+    // A folder heading (title = project, ago = how many sessions), not a session.
+    header: bool,
     need: string,
     // What it is doing, as an icon: thinking | editing | running | reading |
     // searching | waiting | error | done | idle.
@@ -584,15 +586,6 @@ component SidebarEntry inherits Rectangle {
                     overflow: elide;
                 }
             }
-            HorizontalLayout {
-                padding-left: 30px;
-                Text {
-                    text: entry.project;
-                    color: Theme.outline;
-                    font-size: 11px;
-                    overflow: elide;
-                }
-            }
         }
     }
 }
@@ -854,10 +847,10 @@ component EventCard inherits Rectangle {
                         tone: Tone.kind(ev.kind, ev.status);
                         neutral: ev.kind == "sesión";
                     }
-                    Tag {
-                        label: ev.origin == "declared" ? "declarado" : "observado";
+                    // Almost everything is observed; only the odd one is worth a tag.
+                    if ev.origin == "declared": Tag {
+                        label: "declarado";
                         tone: Theme.secondary;
-                        neutral: ev.origin != "declared";
                     }
                 }
                 HorizontalLayout {
@@ -1741,10 +1734,29 @@ export component AppWindow inherits Window {
                         VerticalLayout {
                             alignment: start;
                             spacing: 2px;
-                            for row in root.sidebar: SidebarEntry {
-                                entry: row;
-                                selected: row.session-id == root.selected-session;
-                                clicked => { root.select-session(row.session-id); }
+                            for row in root.sidebar: VerticalLayout {
+                                if row.header: HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 10px;
+                                    padding-bottom: 2px;
+                                    spacing: 6px;
+                                    Icon { commands: Icons.folder; width: 13px; height: 13px; fill: Theme.outline; }
+                                    Text {
+                                        text: row.title;
+                                        color: Theme.outline;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Text { text: row.ago; color: Theme.outline; font-size: 11px; }
+                                }
+                                if !row.header: SidebarEntry {
+                                    entry: row;
+                                    selected: row.session-id == root.selected-session;
+                                    clicked => { root.select-session(row.session-id); }
+                                }
                             }
                         }
                     }

@@ -138,6 +138,7 @@ pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
             headline: c.headline.as_str().into(),
             ago: c.ago.as_str().into(),
             status: c.status.as_str().into(),
+            header: false,
             need: c.need.as_ui().into(),
             activity: c.activity.as_ui().into(),
             label: c.activity.label_es().into(),
@@ -146,6 +147,30 @@ pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
             cwd: c.cwd.as_str().into(),
         })
         .collect()
+}
+
+/// The sidebar list grouped by folder, like a file tree: a heading, then that
+/// folder's sessions. Groups keep the order of their most urgent session.
+pub fn grouped_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
+    let mut order: Vec<&str> = Vec::new();
+    for c in cards {
+        if !order.contains(&c.cwd.as_str()) {
+            order.push(c.cwd.as_str());
+        }
+    }
+    let mut out = Vec::new();
+    for cwd in order {
+        let group: Vec<SessionCard> = cards.iter().filter(|c| c.cwd == cwd).cloned().collect();
+        let rows = card_rows(&group);
+        out.push(SidebarRow {
+            header: true,
+            title: group[0].project.as_str().into(),
+            ago: group.len().to_string().into(),
+            ..Default::default()
+        });
+        out.extend(rows);
+    }
+    out
 }
 
 /// What "Continuar" resumes, and whether the session still looks open.
@@ -579,6 +604,19 @@ mod tests {
         assert_eq!(timeline_title(&labels, ""), GLOBAL_TITLE);
         assert_eq!(timeline_title(&labels, "nope"), GLOBAL_TITLE);
         assert_eq!(timeline_title(&labels, "s-web"), "web · sesión s-web");
+    }
+
+    #[test]
+    fn sessions_are_grouped_under_their_folder() {
+        use flowba::application::overview::build_cards;
+        let t = sample_timeline();
+        let cards = build_cards(&sessions(), &t, &[], T0 + 120_000);
+        let rows = grouped_rows(&cards);
+        // two folders: heading, session, heading, session
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].header && !rows[1].header && rows[2].header && !rows[3].header);
+        assert_eq!(rows[0].ago, "1");
+        assert_eq!(rows[0].title, rows[1].project);
     }
 
     #[test]
