@@ -1,0 +1,72 @@
+# Driving Claude Code from Flowba (stream-json)
+
+Observed with Claude Code **2.1.336** on Windows (2026-12-03). Flowba runs one
+headless child per session and talks to it in JSON lines. Anything not listed
+here was not tested; do not rely on it.
+
+## Launch
+```
+claude -p --input-format stream-json --output-format stream-json --verbose
+       --include-partial-messages --permission-prompt-tool stdio
+       [--resume <session-id>] [--model <alias>]
+```
+- `--verbose` is needed for `stream-json` output.
+- Keep **stdin open**: the child serves turns until stdin closes, then exits
+  with code 0. Closing stdin is the clean shutdown.
+- `--permission-prompt-tool stdio` is what makes Claude Code ask Flowba.
+  Without it (`--permission-prompts host` alone) a tool that needs permission
+  is **denied silently** ("you haven't granted it yet"): no request arrives.
+- Read-only commands such as `echo` may be allowed by the user's own
+  settings and never ask.
+- The user's hooks run inside the child too (SessionStart, tools...), so
+  Flowba's own hook records these sessions like any other. Hook output shows
+  up as `system` events with `subtype` `hook_started` / `hook_response`
+  (ignore them).
+
+## Flowba -> Claude (stdin, one JSON per line)
+- A user message:
+  `{"type":"user","message":{"role":"user","content":"text"}}`
+- Answer a permission request (allow):
+  `{"type":"control_response","response":{"subtype":"success","request_id":"<id>","response":{"behavior":"allow","updatedInput":<the request's input>}}}`
+- Deny: same, with `"response":{"behavior":"deny","message":"why"}`. Claude
+  receives the message as the tool result (`is_error: true`) and the turn's
+  `result` lists it under `permission_denials`.
+- Interrupt the running turn:
+  `{"type":"control_request","request_id":"<id>","request":{"subtype":"interrupt"}}`
+  Answers at once with `control_response` (`still_queued: []`); the turn ends
+  with a `result` whose `stop_reason` is `null`. The process **stays alive**
+  for the next message.
+
+## Claude -> Flowba (stdout)
+| `type` | meaning |
+|---|---|
+| `system` / `init` | first event: `session_id`, `cwd`, `tools`, model |
+| `system` / `status`, `hook_*`, `commands_changed` | ignore |
+| `stream_event` | partial output; `event.type` is `message_start`, `content_block_start`, `content_block_delta` (`delta.type` `text_delta` with `text`), `content_block_stop`, `message_delta` (has `stop_reason`), `message_stop` |
+| `assistant` | a complete message; `message.content[]` blocks: `text`, `thinking` (empty text), `tool_use` (`id`, `name`, `input`) |
+| `user` | tool results: `message.content[]` block `tool_result` (`tool_use_id`, `content`, `is_error`) |
+| `control_request` | Claude asks Flowba; see below |
+| `rate_limit_event` | ignore |
+| `result` | turn finished: `subtype`, `is_error`, `result`, `session_id`, `total_cost_usd`, `permission_denials[]`, `stop_reason` |
+
+Every event carries `session_id`.
+
+### Permission request
+```
+{"type":"control_request","request_id":"<id>","request":{
+  "subtype":"can_use_tool","tool_name":"Write","display_name":"Write",
+  "input":{...tool input...},"description":"spike.txt",
+  "permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}],
+  "tool_use_id":"toolu_..."}}
+```
+Answer with the `control_response` above, using the same `request_id`.
+`permission_suggestions` are the "allow always" options Claude offers.
+
+## Findings that shape the design
+- One process = one conversation; many turns, memory kept (asked to remember a
+  number, then asked for it: correct).
+- The turn ends with `result`; show "ready" then, not on process exit.
+- Allow, deny and interrupt all behave as above; the file was written only
+  after allow.
+- Fixtures taken from real output (paths shortened) are in
+  `tests/fixtures/claude_stream.jsonl`.
