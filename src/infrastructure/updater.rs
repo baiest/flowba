@@ -252,14 +252,12 @@ fn apply(args: &UpdaterArgs) -> Result<(), String> {
             .arg(&mount)
             .arg(&args.installer),
     )?;
-    let copied = (|| {
-        let _ = std::fs::remove_dir_all(&staged);
-        run_checked(
-            Command::new("ditto")
-                .arg(mount.join("Flowba.app"))
-                .arg(&staged),
-        )
-    })();
+    let _ = std::fs::remove_dir_all(&staged);
+    let copied = run_checked(
+        Command::new("ditto")
+            .arg(mount.join("Flowba.app"))
+            .arg(&staged),
+    );
     let _ = Command::new("hdiutil")
         .args(["detach", "-quiet"])
         .arg(&mount)
