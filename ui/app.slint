@@ -31,6 +31,23 @@ export struct SidebarRow {
     cwd: string,
 }
 
+// A file that differs from the last commit. kind: modified | added | deleted |
+// renamed | binary.
+export struct ChangeFile {
+    path: string,
+    kind: string,
+    added: int,
+    removed: int,
+}
+
+// One drawn line of a diff. kind: add | del | ctx | hunk.
+export struct DiffRow {
+    kind: string,
+    old-no: string,
+    new-no: string,
+    text: string,
+}
+
 // origin: "observed" (seen via hooks) | "declared" (stated by Claude)
 export struct TimelineRow {
     // Stable identity of the entry across updates.
@@ -222,6 +239,7 @@ component ActivityChip inherits Rectangle {
     in property <string> icon;
     in property <int> count;
     in property <color> tone: Theme.on-surface-variant;
+    callback clicked();
     height: 24px;
     border-radius: 12px;
     background: tone.transparentize(0.88);
@@ -247,6 +265,10 @@ component ActivityChip inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
         }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -1190,6 +1212,145 @@ component Hint inherits Text {
     wrap: word-wrap;
 }
 
+// The changes of a session's folder: files on the left, the selected one's
+// diff on the right, additions green and removals red.
+component ChangesView inherits VerticalLayout {
+    in property <string> folder;
+    in property <string> error;
+    in property <bool> loading;
+    in property <[ChangeFile]> files;
+    in property <[DiffRow]> lines;
+    in property <int> selected;
+    in property <string> note;
+    callback select(int);
+    callback refresh();
+    callback close();
+
+    padding: 24px;
+    spacing: 14px;
+    horizontal-stretch: 1;
+
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            GhostButton { text: "← Volver"; clicked => { root.close(); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text { text: "Cambios"; color: Theme.on-surface; font-size: 18px; font-weight: 600; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.folder; color: Theme.outline; font-family: Theme.mono; font-size: 11px; overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center;
+            GhostButton { text: "Actualizar"; clicked => { root.refresh(); } }
+        }
+    }
+
+    if root.loading: Text { text: "Leyendo cambios…"; color: Theme.outline; font-size: 13px; }
+    if !root.loading && root.error != "": Text {
+        text: root.error;
+        color: Theme.on-surface-variant;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    if !root.loading && root.error == "" && root.files.length == 0: HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        ActivityBadge { kind: "done"; size: 32px; }
+        VerticalLayout { alignment: center; Text { text: "Sin cambios"; color: Theme.on-surface; font-size: 15px; font-weight: 600; } }
+    }
+
+    if !root.loading && root.error == "" && root.files.length > 0: HorizontalLayout {
+        spacing: 14px;
+        vertical-stretch: 1;
+        Rectangle {
+            width: 250px;
+            ListView {
+                for f[i] in root.files: Rectangle {
+                    height: 34px;
+                    border-radius: 6px;
+                    background: i == root.selected ? Theme.container-high : file-touch.has-hover ? Theme.container : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        Rectangle {
+                            width: 3px;
+                            background: f.kind == "added" ? Theme.primary
+                                : f.kind == "deleted" ? Theme.error
+                                : Theme.secondary;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: f.path;
+                            color: Theme.on-surface;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if f.added > 0: Text { text: "+" + f.added; color: Theme.primary; font-family: Theme.mono; font-size: 11px; vertical-alignment: center; }
+                        if f.removed > 0: Text { text: "−" + f.removed; color: Theme.error; font-family: Theme.mono; font-size: 11px; vertical-alignment: center; }
+                    }
+                    file-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.select(i); }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.container-lowest;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.outline-variant;
+            clip: true;
+            VerticalLayout {
+                if root.note != "": HorizontalLayout {
+                    padding: 10px;
+                    Text { text: root.note; color: Theme.outline; font-size: 12px; }
+                }
+                ListView {
+                    for l in root.lines: Rectangle {
+                        height: 20px;
+                        background: l.kind == "add" ? Theme.primary.transparentize(0.85)
+                            : l.kind == "del" ? Theme.error.transparentize(0.85)
+                            : l.kind == "hunk" ? Theme.secondary.transparentize(0.9)
+                            : transparent;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { width: 44px; text: l.old-no; color: Theme.outline; font-family: Theme.mono; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { width: 44px; text: l.new-no; color: Theme.outline; font-family: Theme.mono; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; }
+                            Text {
+                                width: 14px;
+                                text: l.kind == "add" ? "+" : l.kind == "del" ? "−" : "";
+                                color: l.kind == "add" ? Theme.primary : Theme.error;
+                                font-family: Theme.mono;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: l.text;
+                                color: l.kind == "hunk" ? Theme.secondary : Theme.on-surface;
+                                font-family: Theme.mono;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                overflow: clip;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component SettingsView inherits VerticalLayout {
     in property <string> hook-state;
     in property <string> hook-detail;
@@ -1589,6 +1750,17 @@ export component AppWindow inherits Window {
     in property <string> detail-message;
     in property <string> detail-headline;
     in property <string> detail-kind;
+    // The changes view (git diff of the session's folder).
+    in-out property <bool> changes-open;
+    in property <string> changes-folder;
+    in property <string> changes-error;
+    in property <bool> changes-loading;
+    in property <[ChangeFile]> change-files;
+    in property <[DiffRow]> change-lines;
+    in property <string> change-note;
+    in-out property <int> change-selected;
+    callback open-changes();
+    callback select-change(int);
     in property <string> detail-label;
     in property <string> detail-tool;
     in property <int> detail-edits;
@@ -1809,7 +1981,20 @@ export component AppWindow inherits Window {
             open-data-folder => { root.open-data-folder(); }
         }
 
-        if !root.show-settings: VerticalLayout {
+        if root.changes-open: ChangesView {
+            folder: root.changes-folder;
+            error: root.changes-error;
+            loading: root.changes-loading;
+            files: root.change-files;
+            lines: root.change-lines;
+            selected: root.change-selected;
+            note: root.change-note;
+            select(i) => { root.select-change(i); }
+            refresh => { root.open-changes(); }
+            close => { root.changes-open = false; }
+        }
+
+        if !root.show-settings && !root.changes-open: VerticalLayout {
             horizontal-stretch: 1;
             padding: 24px;
             spacing: 16px;
@@ -1894,14 +2079,21 @@ export component AppWindow inherits Window {
                 if root.selected-session != "" && !root.draft: VerticalLayout {
                     alignment: center;
                     GhostButton {
-                        text: "Abrir en terminal";
+                        text: "Cambios";
+                        clicked => { root.open-changes(); }
+                    }
+                }
+                if root.selected-session != "" && !root.draft: VerticalLayout {
+                    alignment: center;
+                    GhostButton {
+                        text: "Terminal";
                         clicked => { root.open-in-terminal(); }
                     }
                 }
                 if root.selected-session != "" && !root.draft: VerticalLayout {
                     alignment: center;
                     GhostButton {
-                        text: "Nueva sesión aquí";
+                        text: "Nueva aquí";
                         clicked => { root.new-session(root.detail-cwd); }
                     }
                 }
@@ -2065,7 +2257,7 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             spacing: 6px;
                             alignment: end;
-                            if root.detail-edits > 0: VerticalLayout { alignment: center; ActivityChip { icon: Icons.edit; count: root.detail-edits; tone: Theme.primary; } }
+                            if root.detail-edits > 0: VerticalLayout { alignment: center; ActivityChip { icon: Icons.edit; count: root.detail-edits; tone: Theme.primary; clicked => { root.open-changes(); } } }
                             if root.detail-commands > 0: VerticalLayout { alignment: center; ActivityChip { icon: Icons.terminal; count: root.detail-commands; tone: Theme.secondary; } }
                             if root.detail-reads > 0: VerticalLayout { alignment: center; ActivityChip { icon: Icons.eye; count: root.detail-reads; } }
                             if root.detail-errors > 0: VerticalLayout { alignment: center; ActivityChip { icon: Icons.error; count: root.detail-errors; tone: Theme.error; } }

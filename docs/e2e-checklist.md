@@ -145,6 +145,9 @@ Start a **new** Claude Code session in the test project.
 - [ ] **Abrir en terminal** still opens a terminal on that session.
 - [ ] Close Flowba with a session running: no `claude` process is left.
 - [ ] Folders in the sidebar fold and unfold.
+- [ ] **Cambios** on a session in a git folder lists the changed and new files;
+      picking one shows green additions, red removals and line numbers. In a
+      folder without git it says so instead of failing.
 
 ## 10. Persistence and robustness
 - [ ] Close and reopen Flowba: the history is still there.

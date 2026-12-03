@@ -49,6 +49,12 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   paused) that breathes while it works and blinks while it waits for you.
   Counts of edited files, commands, reads and errors are chips; Claude's last
   message is folded to two lines (**Ver todo**).
+- **Cambios**: a viewer for what changed in the code. Open it from the
+  **Cambios** button or the pencil chip; it lists every file that differs from
+  the last commit (untracked ones too) with +/- counts, and shows the selected
+  file's diff with additions in green, removals in red and line numbers. It
+  runs `git diff` on the session's folder (a worktree works too); nothing is
+  stored. Needs `git` and a repository.
 - **Sessions grouped by folder** in the sidebar, each folder foldable.
 - In a session the writing box and permission buttons sit at the bottom and
   the activity (hidden by default) reads oldest first.

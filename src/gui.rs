@@ -18,7 +18,8 @@ use flowba::infrastructure::terminal::{ClaudeLaunch, LaunchError, claude_command
 use flowba::infrastructure::updater::StartUpdateError;
 use slint::{Model, VecModel};
 
-use crate::{AttentionRow, SidebarRow, TimelineRow};
+use crate::{AttentionRow, ChangeFile, DiffRow, SidebarRow, TimelineRow};
+use flowba::application::changes::{ChangeKind, ChangesError, FileChange, LineKind};
 
 pub const GLOBAL_TITLE: &str = "Timeline global";
 
@@ -307,6 +308,78 @@ pub fn es_settings_error(e: &SettingsError) -> String {
             format!("settings.json tiene una forma inesperada: {e}")
         }
     }
+}
+
+pub fn es_changes_error(e: &ChangesError) -> String {
+    match e {
+        ChangesError::GitNotFound => {
+            "no se encontró `git`; instálalo para ver los cambios del código".into()
+        }
+        ChangesError::NotARepo => {
+            "esta carpeta no es un repositorio git, así que no hay cambios que mostrar".into()
+        }
+        ChangesError::Failed(e) => format!("git falló: {e}"),
+    }
+}
+
+/// Most lines drawn for one file; a bigger diff is cut with a note.
+pub const MAX_DIFF_LINES: usize = 4000;
+
+fn kind_ui(kind: ChangeKind) -> &'static str {
+    match kind {
+        ChangeKind::Modified => "modified",
+        ChangeKind::Added => "added",
+        ChangeKind::Deleted => "deleted",
+        ChangeKind::Renamed => "renamed",
+        ChangeKind::Binary => "binary",
+    }
+}
+
+pub fn change_files(files: &[FileChange]) -> Vec<ChangeFile> {
+    files
+        .iter()
+        .map(|f| ChangeFile {
+            path: f.path.as_str().into(),
+            kind: kind_ui(f.kind).into(),
+            added: i32::try_from(f.added).unwrap_or(i32::MAX),
+            removed: i32::try_from(f.removed).unwrap_or(i32::MAX),
+        })
+        .collect()
+}
+
+/// The lines of one file's diff and a note when it was cut or has none.
+pub fn diff_rows(file: &FileChange) -> (Vec<DiffRow>, String) {
+    let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+    let rows = file
+        .lines
+        .iter()
+        .take(MAX_DIFF_LINES)
+        .map(|l| DiffRow {
+            kind: match l.kind {
+                LineKind::Added => "add",
+                LineKind::Removed => "del",
+                LineKind::Context => "ctx",
+                LineKind::Hunk => "hunk",
+            }
+            .into(),
+            old_no: number(l.old_no).into(),
+            new_no: number(l.new_no).into(),
+            text: l.text.as_str().into(),
+        })
+        .collect();
+    let note = if file.kind == ChangeKind::Binary {
+        "Archivo binario: no hay texto que mostrar.".to_string()
+    } else if file.lines.len() > MAX_DIFF_LINES {
+        format!("Mostrando las primeras {MAX_DIFF_LINES} líneas.")
+    } else if file.lines.is_empty() {
+        match file.kind {
+            ChangeKind::Renamed => "Solo cambió de nombre.".to_string(),
+            _ => "Sin líneas que mostrar (archivo vacío o muy grande).".to_string(),
+        }
+    } else {
+        String::new()
+    };
+    (rows, note)
 }
 
 pub fn es_host_error(e: &HostError) -> String {

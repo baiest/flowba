@@ -12,11 +12,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Local;
+use flowba::application::changes::{ChangeSource, ChangesResult, FileChange};
 use flowba::application::forget::forget_session;
 use flowba::application::live::PermissionPrompt;
 use flowba::application::observer::EventBus;
@@ -37,6 +38,7 @@ use flowba::infrastructure::claude_host::ClaudeHost;
 use flowba::infrastructure::claude_titles::ClaudeTitleGenerator;
 use flowba::infrastructure::clock::SystemClock;
 use flowba::infrastructure::desktop;
+use flowba::infrastructure::git_changes::GitChanges;
 use flowba::infrastructure::github_releases::GitHubReleases;
 use flowba::infrastructure::hook_setup::{HookSetup, HookState, shipped_hook};
 use flowba::infrastructure::memory::{
@@ -127,6 +129,12 @@ struct Screen {
     live: live::LiveSessions,
     prefs_path: PathBuf,
     finishes: RefCell<FinishNotifier>,
+    changes: Arc<dyn ChangeSource>,
+    /// The answer of the running `git diff`, if any.
+    changes_rx: RefCell<Option<Receiver<ChangesResult>>>,
+    change_data: RefCell<Vec<FileChange>>,
+    change_files: Rc<VecModel<ChangeFile>>,
+    change_lines: Rc<VecModel<DiffRow>>,
     /// Folders folded in the sidebar (by working directory).
     folded: RefCell<HashSet<String>>,
     titles: RefCell<TitleRefresher>,
@@ -219,6 +227,81 @@ impl Screen {
                 false,
             ),
         }
+    }
+
+    /// "Cambios": asks git for what differs in the session's folder. It runs
+    /// on its own thread; `poll_changes` picks the answer up.
+    fn open_changes(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let selected = app.get_selected_session().to_string();
+        let cwd = match self.live.view(&selected) {
+            Some(view) => Some(view.cwd),
+            None => self
+                .sessions
+                .list()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|s| s.id.as_str() == selected)
+                .map(|s| PathBuf::from(s.cwd)),
+        };
+        let Some(cwd) = cwd else {
+            return;
+        };
+        app.set_changes_folder(cwd.display().to_string().into());
+        app.set_changes_error("".into());
+        app.set_changes_loading(true);
+        app.set_changes_open(true);
+        let source = self.changes.clone();
+        let (tx, rx) = channel();
+        *self.changes_rx.borrow_mut() = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(source.changes(&cwd));
+        });
+    }
+
+    fn poll_changes(&self, app: &AppWindow) {
+        let answer = self
+            .changes_rx
+            .borrow()
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok());
+        let Some(answer) = answer else {
+            return;
+        };
+        *self.changes_rx.borrow_mut() = None;
+        app.set_changes_loading(false);
+        match answer {
+            Ok(files) => {
+                self.change_files.set_vec(gui::change_files(&files));
+                *self.change_data.borrow_mut() = files;
+                app.set_changes_error("".into());
+                self.select_change(0);
+            }
+            Err(e) => {
+                self.change_data.borrow_mut().clear();
+                self.change_files.set_vec(Vec::new());
+                self.change_lines.set_vec(Vec::new());
+                app.set_changes_error(gui::es_changes_error(&e).into());
+            }
+        }
+    }
+
+    fn select_change(&self, index: i32) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        app.set_change_selected(index);
+        let data = self.change_data.borrow();
+        let Some(file) = usize::try_from(index).ok().and_then(|i| data.get(i)) else {
+            self.change_lines.set_vec(Vec::new());
+            app.set_change_note("".into());
+            return;
+        };
+        let (rows, note) = gui::diff_rows(file);
+        self.change_lines.set_vec(rows);
+        app.set_change_note(note.into());
     }
 
     /// "Abrir en terminal": the old way, a terminal window on the session.
@@ -378,6 +461,7 @@ impl Screen {
             problems.push(e.message().to_string());
             Vec::new()
         });
+        self.poll_changes(&app);
         for (local, session) in self.live.pump() {
             if app.get_selected_session() == local.as_str() {
                 app.set_selected_session(session.as_str().into());
@@ -687,6 +771,11 @@ fn main() -> Result<(), slint::PlatformError> {
         live: live::LiveSessions::new(Arc::new(ClaudeHost)),
         prefs_path: data.join(PREFERENCES_FILE),
         finishes: RefCell::default(),
+        changes: Arc::new(GitChanges),
+        changes_rx: RefCell::default(),
+        change_data: RefCell::default(),
+        change_files: Rc::new(VecModel::default()),
+        change_lines: Rc::new(VecModel::default()),
         folded: RefCell::default(),
         titles: RefCell::new(TitleRefresher::new(SystemClock.now_millis())),
         title_requests,
@@ -871,6 +960,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
     app.set_timeline(ModelRc::from(screen.rows.clone()));
     app.set_sidebar(ModelRc::from(screen.sidebar.clone()));
+    app.set_change_files(ModelRc::from(screen.change_files.clone()));
+    app.set_change_lines(ModelRc::from(screen.change_lines.clone()));
     app.set_attention(ModelRc::from(screen.inbox.clone()));
     screen.refresh(true);
 
@@ -927,6 +1018,14 @@ fn main() -> Result<(), slint::PlatformError> {
     app.on_continue_session({
         let screen = screen.clone();
         move |force| screen.continue_session(force)
+    });
+    app.on_open_changes({
+        let screen = screen.clone();
+        move || screen.open_changes()
+    });
+    app.on_select_change({
+        let screen = screen.clone();
+        move |i| screen.select_change(i)
     });
     app.on_open_in_terminal({
         let screen = screen.clone();
