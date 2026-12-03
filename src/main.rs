@@ -20,6 +20,7 @@ use flowba::application::ports::{AttentionStore, Clock, EventStore, SessionStore
 use flowba::application::timeline::Timeline;
 use flowba::domain::{AttentionId, AttentionItem, SessionId};
 use flowba::infrastructure::clock::SystemClock;
+use flowba::infrastructure::hook_setup::{HookSetup, HookState, shipped_hook};
 use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
 };
@@ -39,6 +40,8 @@ const HISTORY_EVENTS: usize = 2000;
 const POLL_BATCH: usize = 500;
 const POLL_EVERY: Duration = Duration::from_millis(500);
 const LIVE_NOTE: &str = "en vivo · SQLite";
+/// Re-check the Claude Code connection every 10 s (20 × 500 ms).
+const HOOK_CHECK_EVERY_TICKS: u32 = 20;
 
 struct Stores {
     events: Arc<dyn EventStore>,
@@ -88,9 +91,66 @@ struct Screen {
     note: RefCell<String>,
     /// Highest attention id seen; `None` until the first refresh.
     newest_attention: Cell<Option<i64>>,
+    /// Where the Claude Code hook gets installed; `None` without a home dir.
+    hook: Option<HookSetup>,
+    /// Result of the last connect/disconnect, shown under the banner.
+    hook_detail: RefCell<String>,
 }
 
 impl Screen {
+    /// Re-reads whether Claude Code calls this Flowba's hook.
+    fn refresh_hook(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let (state, error) = match &self.hook {
+            None => (
+                "error",
+                Some("No se encontró tu carpeta de usuario.".to_string()),
+            ),
+            Some(hook) => match hook.state() {
+                Ok(HookState::Connected) => ("connected", None),
+                Ok(HookState::NotConnected) => ("missing", None),
+                Ok(HookState::Outdated) => ("outdated", None),
+                Err(e) => ("error", Some(e)),
+            },
+        };
+        if state == "connected" {
+            self.hook_detail.borrow_mut().clear();
+        }
+        let detail = error.unwrap_or_else(|| self.hook_detail.borrow().clone());
+        app.set_hook_state(state.into());
+        app.set_hook_detail(detail.into());
+    }
+
+    fn connect_hook(&self) {
+        let now = self.clock.now_millis();
+        let result = match (&self.hook, shipped_hook()) {
+            (Some(hook), Some(source)) => hook.connect(&source, now).map(|_| ()),
+            _ => Err("no se encontró la carpeta de usuario o el ejecutable".into()),
+        };
+        *self.hook_detail.borrow_mut() = match result {
+            Ok(()) => String::new(),
+            Err(e) => format!("No se pudo conectar: {e}"),
+        };
+        self.refresh_hook();
+    }
+
+    fn disconnect_hook(&self) {
+        let Some(hook) = &self.hook else {
+            return;
+        };
+        *self.hook_detail.borrow_mut() = match hook.disconnect(self.clock.now_millis()) {
+            Ok(Some(backup)) => format!(
+                "Desconectado. Copia de seguridad de tu configuración: {}",
+                backup.display()
+            ),
+            Ok(None) => "Desconectado.".to_string(),
+            Err(e) => format!("No se pudo desconectar: {e}"),
+        };
+        self.refresh_hook();
+    }
+
     /// Pulls sessions and attention from the stores and re-renders. The
     /// timeline rows are rebuilt only when `timeline_changed` (or a session
     /// label changed); models are patched, not replaced.
@@ -203,6 +263,19 @@ fn main() -> Result<(), slint::PlatformError> {
         labels: RefCell::default(),
         note: RefCell::new(note),
         newest_attention: Cell::default(),
+        hook: HookSetup::from_env(system_env),
+        hook_detail: RefCell::default(),
+    });
+    app.set_version(flowba::VERSION.into());
+    screen.refresh_hook();
+
+    app.on_connect_hook({
+        let screen = screen.clone();
+        move || screen.connect_hook()
+    });
+    app.on_disconnect_hook({
+        let screen = screen.clone();
+        move || screen.disconnect_hook()
     });
 
     app.set_timeline(ModelRc::from(screen.rows.clone()));
@@ -213,7 +286,13 @@ fn main() -> Result<(), slint::PlatformError> {
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, POLL_EVERY, {
         let screen = screen.clone();
+        let ticks = Cell::new(0u32);
         move || {
+            // The hook can also be (un)installed from a terminal.
+            ticks.set(ticks.get().wrapping_add(1));
+            if ticks.get().is_multiple_of(HOOK_CHECK_EVERY_TICKS) {
+                screen.refresh_hook();
+            }
             if let Err(e) = poller.poll(POLL_BATCH) {
                 *screen.note.borrow_mut() = format!("error leyendo eventos: {}", e.message());
             }

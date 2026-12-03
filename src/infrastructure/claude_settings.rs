@@ -194,6 +194,65 @@ pub fn uninstall_hooks(settings: &mut Value) -> Result<UninstallReport, Settings
     Ok(UninstallReport { removed })
 }
 
+/// How Flowba is registered in a settings document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Registration {
+    /// No Flowba hook at all.
+    Absent,
+    /// Some Flowba hooks, but not exactly the expected set (another
+    /// executable path, a missing event, other options).
+    Stale,
+    /// One hook with exactly `command` for every event in [`HOOK_EVENTS`].
+    Current,
+}
+
+pub fn registration(settings: &Value, command: &str) -> Registration {
+    let Some(hooks) = settings.get("hooks").and_then(Value::as_object) else {
+        return Registration::Absent;
+    };
+    let flowba_hooks = |groups: &Value| -> Vec<Value> {
+        groups
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g.get("hooks").and_then(Value::as_array))
+            .flatten()
+            .filter(|h| {
+                h.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_flowba_command)
+            })
+            .cloned()
+            .collect()
+    };
+    if hooks.values().all(|groups| flowba_hooks(groups).is_empty()) {
+        return Registration::Absent;
+    }
+    let expected = flowba_hook(command);
+    let current = HOOK_EVENTS.iter().all(|event| {
+        hooks
+            .get(*event)
+            .is_some_and(|groups| flowba_hooks(groups) == [expected.clone()])
+    });
+    if current {
+        Registration::Current
+    } else {
+        Registration::Stale
+    }
+}
+
+/// Reads a settings file; a missing or empty file is an empty document.
+pub fn read_settings(path: &Path) -> Result<Value, SettingsError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) if !text.trim().is_empty() => {
+            serde_json::from_str(&text).map_err(|e| SettingsError::InvalidJson(e.to_string()))
+        }
+        Ok(_) => Ok(json!({})),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(io(e, path)),
+    }
+}
+
 pub fn install_file(path: &Path, command: &str, now: Millis) -> Result<FileOutcome, SettingsError> {
     edit_file(path, now, |settings| {
         let r = install_hooks(settings, command)?;

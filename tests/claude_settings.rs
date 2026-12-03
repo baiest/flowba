@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use flowba::infrastructure::claude_settings::{
-    HOOK_EVENTS, SettingsError, hook_command, install_file, install_hooks, is_flowba_command,
-    uninstall_file, uninstall_hooks,
+    HOOK_EVENTS, Registration, SettingsError, hook_command, install_file, install_hooks,
+    is_flowba_command, registration, uninstall_file, uninstall_hooks,
 };
 
 const CMD: &str = "\"C:/Users/dev/AppData/Local/Flowba/bin/flowba-hook.exe\"";
@@ -219,5 +219,29 @@ fn invalid_json_file_is_left_untouched() {
         std::fs::read_dir(dir.path()).unwrap().count(),
         1,
         "no backup"
+    );
+}
+
+#[test]
+fn registration_tells_absent_stale_and_current_apart() {
+    let mut s = user_settings();
+    assert_eq!(registration(&s, CMD), Registration::Absent);
+
+    install_hooks(&mut s, CMD).unwrap();
+    assert_eq!(registration(&s, CMD), Registration::Current);
+
+    // registered, but pointing at another executable
+    assert_eq!(
+        registration(&s, "\"D:/old/flowba-hook.exe\""),
+        Registration::Stale
+    );
+
+    // one event lost its hook
+    s["hooks"]["Stop"] = json!([]);
+    assert_eq!(registration(&s, CMD), Registration::Stale);
+
+    assert_eq!(
+        registration(&json!("not an object"), CMD),
+        Registration::Absent
     );
 }

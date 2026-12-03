@@ -1,6 +1,6 @@
 [package]
 name = "flowba"
-version = "0.1.0"
+version = "0.0.1-beta.1"
 edition = "2024"
 description = "Flowba — one place, every agent, full control. Local supervisor for Claude Code sessions."
 license = "MIT"

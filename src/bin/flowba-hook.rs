@@ -17,11 +17,10 @@ use flowba::application::ingest::{IngestHookEvent, IngestOutcome};
 use flowba::application::observer::EventBus;
 use flowba::application::observers::{AttentionDetector, BlockDetector, SessionTracker};
 use flowba::application::ports::Clock;
-use flowba::infrastructure::claude_settings::{
-    HOOK_EVENTS, hook_command, install_file, uninstall_file,
-};
+use flowba::infrastructure::claude_settings::HOOK_EVENTS;
 use flowba::infrastructure::clock::SystemClock;
-use flowba::infrastructure::paths::{claude_settings_path, data_dir, db_path, system_env};
+use flowba::infrastructure::hook_setup::{HookSetup, HookState};
+use flowba::infrastructure::paths::{data_dir, db_path, system_env};
 use flowba::infrastructure::sqlite::SqliteStore;
 
 const LOG_FILE: &str = "hook.log";
@@ -34,6 +33,7 @@ USAGE:
     flowba-hook                         read one hook payload from stdin (used by Claude Code)
     flowba-hook install [--settings PATH] [--no-copy]
     flowba-hook uninstall [--settings PATH]
+    flowba-hook --version
 
 install copies this executable to Flowba's data folder (unless --no-copy) and
 adds one hook per event to ~/.claude/settings.json, after backing it up.
@@ -48,6 +48,10 @@ fn main() -> ExitCode {
         }
         Some("install") => cli(install(&args[1..])),
         Some("uninstall") => cli(uninstall(&args[1..])),
+        Some("-V" | "--version") => {
+            println!("flowba-hook {}", flowba::VERSION);
+            ExitCode::SUCCESS
+        }
         Some("-h" | "--help" | "help") => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -158,36 +162,31 @@ fn parse_options(args: &[String], allow_no_copy: bool) -> Result<Options, String
     Ok(options)
 }
 
-fn settings_path(options: &Options) -> Result<PathBuf, String> {
-    options
-        .settings
-        .clone()
-        .or_else(|| claude_settings_path(system_env))
-        .ok_or_else(|| "cannot find your home folder; pass --settings PATH".to_string())
+fn setup(options: &Options) -> Result<HookSetup, String> {
+    let mut setup = HookSetup::from_env(system_env)
+        .ok_or("cannot find your home folder; pass --settings PATH")?;
+    if let Some(settings) = &options.settings {
+        setup.settings = settings.clone();
+    }
+    Ok(setup)
 }
 
 fn install(args: &[String]) -> Result<(), String> {
     let options = parse_options(args, true)?;
-    let settings = settings_path(&options)?;
+    let setup = setup(&options)?;
     let current = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+    let now = SystemClock.now_millis();
 
-    let exe = if options.copy {
-        install_binary(&current, &data_dir(system_env).join("bin"))?
+    let outcome = if options.copy {
+        setup.connect(&current, now)?
     } else {
-        current
+        setup.connect_in_place(&current, now)?
     };
 
-    // Create the database up front so the GUI has something to open.
-    let db = db_path(system_env);
-    SqliteStore::open(&db).map_err(|e| format!("cannot create database: {e}"))?;
-
-    let outcome = install_file(&settings, &hook_command(&exe), SystemClock.now_millis())
-        .map_err(|e| e.to_string())?;
-
-    println!("Flowba hook: {}", exe.display());
-    println!("Database:    {}", db.display());
-    println!("Settings:    {}", settings.display());
-    if outcome.changed {
+    println!("Flowba hook: {}", outcome.hook.display());
+    println!("Database:    {}", setup.db.display());
+    println!("Settings:    {}", setup.settings.display());
+    if outcome.settings_changed {
         println!("Registered for: {}", HOOK_EVENTS.join(", "));
     } else {
         println!("Already installed; nothing changed.");
@@ -199,40 +198,17 @@ fn install(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Copies the hook executable to a stable location so rebuilding Flowba never
-/// fights with a hook Claude Code is running.
-fn install_binary(current: &Path, bin_dir: &Path) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(bin_dir).map_err(|e| format!("{}: {e}", bin_dir.display()))?;
-    let target = bin_dir.join(current.file_name().ok_or("executable has no file name")?);
-    if same_file(current, &target) {
-        return Ok(target);
-    }
-    if std::fs::copy(current, &target).is_err() {
-        // Windows cannot overwrite a running executable but can rename it.
-        let parked = target.with_extension(format!("old-{}", SystemClock.now_millis()));
-        std::fs::rename(&target, &parked).map_err(|e| format!("{}: {e}", target.display()))?;
-        std::fs::copy(current, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-    }
-    Ok(target)
-}
-
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
 fn uninstall(args: &[String]) -> Result<(), String> {
     let options = parse_options(args, false)?;
-    let settings = settings_path(&options)?;
-    let outcome = uninstall_file(&settings, SystemClock.now_millis()).map_err(|e| e.to_string())?;
-    if outcome.changed {
-        println!("Removed Flowba hooks from {}", settings.display());
+    let setup = setup(&options)?;
+    let had_hooks = setup.state()? != HookState::NotConnected;
+    let backup = setup.disconnect(SystemClock.now_millis())?;
+    if had_hooks {
+        println!("Removed Flowba hooks from {}", setup.settings.display());
     } else {
-        println!("No Flowba hooks found in {}", settings.display());
+        println!("No Flowba hooks found in {}", setup.settings.display());
     }
-    if let Some(backup) = outcome.backup {
+    if let Some(backup) = backup {
         println!("Backup: {}", backup.display());
     }
     Ok(())

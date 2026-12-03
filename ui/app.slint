@@ -649,6 +649,112 @@ component AttentionCard inherits Rectangle {
     }
 }
 
+// ---------- Connection to Claude Code ----------
+
+// state: "missing" | "outdated" | "error"
+component HookBanner inherits Rectangle {
+    in property <string> state;
+    in property <string> detail;
+    callback connect();
+
+    property <color> tone: state == "error" ? Theme.error : Theme.tertiary;
+    background: tone.transparentize(0.9);
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: tone.transparentize(0.6);
+
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Icon { commands: Icons.inbox; width: 20px; height: 20px; fill: root.tone; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Text {
+                text: root.state == "missing" ? "Flowba aún no está conectado a Claude Code"
+                    : root.state == "outdated" ? "El hook instalado es de otra versión de Flowba"
+                    : "No se pudo revisar la conexión con Claude Code";
+                color: Theme.on-surface;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.detail != "" ? root.detail
+                    : root.state == "missing" ? "Al conectar, Flowba añade sus hooks a ~/.claude/settings.json (hace copia de seguridad y no toca lo demás). Las sesiones nuevas de Claude Code aparecerán aquí."
+                    : "Actualízalo para que tus sesiones de Claude Code usen esta versión.";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            PrimaryButton {
+                text: root.state == "missing" ? "Conectar"
+                    : root.state == "outdated" ? "Actualizar"
+                    : "Reintentar";
+                clicked => { root.connect(); }
+            }
+        }
+    }
+}
+
+component ConnectionFooter inherits Rectangle {
+    in property <string> state;
+    in property <string> version;
+    callback disconnect();
+
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 12px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                StatusDot {
+                    status: root.state == "connected" ? "active"
+                        : root.state == "error" ? "error"
+                        : "waiting";
+                    size: 7px;
+                }
+            }
+            Text {
+                text: root.state == "connected" ? "Conectado a Claude Code"
+                    : root.state == "outdated" ? "Hook desactualizado"
+                    : root.state == "error" ? "Conexión con error"
+                    : "Sin conectar";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            if root.state == "connected": Text {
+                text: "Desconectar";
+                color: off-touch.has-hover ? Theme.error : Theme.outline;
+                font-size: 11px;
+                vertical-alignment: center;
+                animate color { duration: Theme.fast; }
+                off-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.disconnect(); }
+                }
+            }
+        }
+        Text {
+            text: "Flowba v" + root.version;
+            color: Theme.outline;
+            font-family: Theme.mono;
+            font-size: 10px;
+        }
+    }
+}
+
 // ---------- Main window ----------
 
 export component AppWindow inherits Window {
@@ -676,8 +782,14 @@ export component AppWindow inherits Window {
     in property <int> count-error;
     in property <int> count-done;
     in property <string> data-note;
+    in property <string> version;
+    // "connected" | "missing" | "outdated" | "error"
+    in property <string> hook-state: "connected";
+    in property <string> hook-detail;
 
     callback select-session(string);
+    callback connect-hook();
+    callback disconnect-hook();
     callback set-filter(string);
     callback toggle-event(int);
     callback resolve-attention(int);
@@ -738,6 +850,12 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                Rectangle { height: 1px; background: Theme.outline-variant; }
+                ConnectionFooter {
+                    state: root.hook-state;
+                    version: root.version;
+                    disconnect => { root.disconnect-hook(); }
+                }
             }
         }
         Rectangle { width: 1px; background: Theme.outline-variant; }
@@ -747,6 +865,12 @@ export component AppWindow inherits Window {
             horizontal-stretch: 1;
             padding: 24px;
             spacing: 16px;
+
+            if root.hook-state != "connected": HookBanner {
+                state: root.hook-state;
+                detail: root.hook-detail;
+                connect => { root.connect-hook(); }
+            }
 
             Rectangle {
                 background: Theme.surface-low;
