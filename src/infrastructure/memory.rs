@@ -53,6 +53,12 @@ impl EventStore for InMemoryEventStore {
             .collect())
     }
 
+    fn recent(&self, limit: usize) -> StoreResult<Vec<Event>> {
+        let inner = lock(&self.inner)?;
+        let start = inner.events.len().saturating_sub(limit);
+        Ok(inner.events[start..].to_vec())
+    }
+
     fn by_session(&self, session: &SessionId) -> StoreResult<Vec<Event>> {
         Ok(lock(&self.inner)?
             .events

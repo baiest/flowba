@@ -63,6 +63,14 @@ fn event_store_contract(store: Arc<dyn EventStore>) {
     assert_eq!(store.since(EventId(0), 1).unwrap().len(), 1);
     assert!(store.since(all[2].id, 100).unwrap().is_empty());
 
+    // recent: the newest `limit` events, oldest first
+    let tail = store.recent(2).unwrap();
+    assert_eq!(
+        tail.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![all[1].id, all[2].id]
+    );
+    assert_eq!(store.recent(100).unwrap().len(), 3);
+
     // by_session
     let s1 = store.by_session(&sid("s1")).unwrap();
     assert_eq!(s1.len(), 2);

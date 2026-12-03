@@ -1,201 +1,253 @@
 // Hide the console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod sample;
+//! Composition root of the GUI: picks the store adapters, wires the event
+//! source (poller) to the observers, and hands projections to Slint.
 
+mod gui;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use slint::{Model, ModelRc, VecModel};
+use chrono::Local;
+use flowba::application::observer::EventBus;
+use flowba::application::observers::TimelineFeed;
+use flowba::application::poller::StorePoller;
+use flowba::application::ports::{AttentionStore, Clock, EventStore, SessionStore};
+use flowba::application::timeline::Timeline;
+use flowba::domain::{AttentionId, SessionId};
+use flowba::infrastructure::clock::SystemClock;
+use flowba::infrastructure::memory::{
+    InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
+};
+use flowba::infrastructure::paths::{db_path, system_env};
+use flowba::infrastructure::sqlite::SqliteStore;
+use slint::{Model, ModelRc, Timer, TimerMode, VecModel};
+
+use gui::Filter;
 
 slint::include_modules!();
 
+/// Events replayed into the timeline on startup.
+const HISTORY_EVENTS: usize = 2000;
+/// Max events taken from the store per poll.
+const POLL_BATCH: usize = 500;
+const POLL_EVERY: Duration = Duration::from_millis(500);
+const LIVE_NOTE: &str = "en vivo · SQLite";
+
+struct Stores {
+    events: Arc<dyn EventStore>,
+    sessions: Arc<dyn SessionStore>,
+    attention: Arc<dyn AttentionStore>,
+    note: String,
+}
+
+/// SQLite when it opens; otherwise empty in-memory stores so the window
+/// still shows up and says why.
+fn open_stores() -> Stores {
+    match SqliteStore::open(db_path(system_env)) {
+        Ok(store) => {
+            let store = Arc::new(store);
+            Stores {
+                events: store.clone(),
+                sessions: store.clone(),
+                attention: store,
+                note: LIVE_NOTE.into(),
+            }
+        }
+        Err(e) => Stores {
+            events: Arc::new(InMemoryEventStore::default()),
+            sessions: Arc::new(InMemorySessionStore::default()),
+            attention: Arc::new(InMemoryAttentionStore::default()),
+            note: format!("sin base de datos: {}", e.message()),
+        },
+    }
+}
+
+fn local_offset_secs() -> i32 {
+    Local::now().offset().local_minus_utc()
+}
+
+/// UI state that lives on the Slint thread.
+struct Screen {
+    app: slint::Weak<AppWindow>,
+    timeline: Arc<Mutex<Timeline>>,
+    sessions: Arc<dyn SessionStore>,
+    attention: Arc<dyn AttentionStore>,
+    clock: SystemClock,
+    rows: Rc<VecModel<TimelineRow>>,
+    sidebar: Rc<VecModel<SidebarRow>>,
+    inbox: Rc<VecModel<AttentionRow>>,
+    expanded: RefCell<HashSet<String>>,
+    labels: RefCell<HashMap<SessionId, String>>,
+    note: RefCell<String>,
+}
+
+impl Screen {
+    /// Pulls sessions and attention from the stores and re-renders. The
+    /// timeline rows are rebuilt only when `timeline_changed` (or a session
+    /// label changed); models are patched, not replaced.
+    fn refresh(&self, timeline_changed: bool) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let Ok(timeline) = self.timeline.lock() else {
+            return;
+        };
+        let now = self.clock.now_millis();
+        let offset = local_offset_secs();
+        let mut problems = Vec::new();
+
+        let sessions = self.sessions.list().unwrap_or_else(|e| {
+            problems.push(e.message().to_string());
+            Vec::new()
+        });
+        let labels = gui::session_labels(&sessions, &timeline);
+        let labels_changed = *self.labels.borrow() != labels;
+
+        if timeline_changed || labels_changed {
+            let selected = app.get_selected_session();
+            let rows = gui::timeline_rows(
+                &timeline,
+                &labels,
+                &selected,
+                Filter::parse(&app.get_filter()),
+                &self.expanded.borrow(),
+                offset,
+            );
+            gui::sync_timeline(&self.rows, rows);
+            app.set_timeline_title(gui::timeline_title(&labels, &selected).into());
+        }
+
+        gui::sync_in_place(&self.sidebar, gui::sidebar_rows(&sessions, &timeline, now));
+        let counts = gui::status_counts(&sessions);
+        app.set_total_sessions(i32::try_from(sessions.len()).unwrap_or(i32::MAX));
+        app.set_count_active(counts.active);
+        app.set_count_waiting(counts.waiting);
+        app.set_count_error(counts.error);
+        app.set_count_done(counts.done);
+
+        match self.attention.pending() {
+            Ok(items) => gui::sync_attention(
+                &self.inbox,
+                gui::attention_rows(&items, &labels, &timeline, offset),
+            ),
+            Err(e) => problems.push(e.message().to_string()),
+        }
+
+        let note = match problems.first() {
+            Some(p) => format!("error: {p}"),
+            None => self.note.borrow().clone(),
+        };
+        app.set_data_note(note.into());
+        *self.labels.borrow_mut() = labels;
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let app = AppWindow::new()?;
-    let data = sample::load();
+    let stores = open_stores();
 
-    let all_events: Rc<Vec<TimelineRow>> = Rc::new(data.timeline);
-    let timeline = Rc::new(VecModel::from(all_events.as_ref().clone()));
-    let attention = Rc::new(VecModel::from(data.attention));
+    // Observer wiring: the poller is the event source, the timeline feed
+    // keeps the in-memory projection the screen renders.
+    let timeline = Arc::new(Mutex::new(Timeline::default()));
+    let feed = Arc::new(TimelineFeed::new(timeline.clone()));
+    let mut bus = EventBus::new();
+    bus.subscribe(feed.clone());
+    let poller = StorePoller::new(stores.events.clone(), bus);
 
-    app.set_sidebar(ModelRc::new(VecModel::from(data.sidebar)));
-    app.set_timeline(ModelRc::from(timeline.clone()));
-    app.set_attention(ModelRc::from(attention.clone()));
-    app.set_total_sessions(sample::total_sessions());
-    app.set_count_active(sample::sessions_with_status("active"));
-    app.set_count_waiting(sample::sessions_with_status("waiting"));
-    app.set_count_error(sample::sessions_with_status("error"));
-    app.set_count_done(sample::sessions_with_status("done"));
-    app.set_data_note("datos de ejemplo".into());
+    let mut note = stores.note;
+    if let Err(e) = poller.prime(HISTORY_EVENTS) {
+        note = format!("error leyendo historial: {}", e.message());
+    }
+    feed.take_dirty();
 
-    // Re-filter the timeline from the current session + category selection.
-    let refresh = {
-        let app = app.as_weak();
-        let timeline = timeline.clone();
-        let all_events = all_events.clone();
+    let screen = Rc::new(Screen {
+        app: app.as_weak(),
+        timeline,
+        sessions: stores.sessions,
+        attention: stores.attention,
+        clock: SystemClock,
+        rows: Rc::new(VecModel::default()),
+        sidebar: Rc::new(VecModel::default()),
+        inbox: Rc::new(VecModel::default()),
+        expanded: RefCell::default(),
+        labels: RefCell::default(),
+        note: RefCell::new(note),
+    });
+
+    app.set_timeline(ModelRc::from(screen.rows.clone()));
+    app.set_sidebar(ModelRc::from(screen.sidebar.clone()));
+    app.set_attention(ModelRc::from(screen.inbox.clone()));
+    screen.refresh(true);
+
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, POLL_EVERY, {
+        let screen = screen.clone();
         move || {
-            let Some(app) = app.upgrade() else { return };
-            let session_id = app.get_selected_session();
-            let filter = Filter::parse(&app.get_filter());
-            let filtered = filter_timeline(&all_events, &session_id, filter);
-            app.set_timeline_title(timeline_title(&all_events, &session_id).into());
-            timeline.set_vec(filtered);
+            if let Err(e) = poller.poll(POLL_BATCH) {
+                *screen.note.borrow_mut() = format!("error leyendo eventos: {}", e.message());
+            }
+            screen.refresh(feed.take_dirty());
         }
-    };
+    });
 
     app.on_select_session({
-        let app = app.as_weak();
-        let refresh = refresh.clone();
+        let screen = screen.clone();
         move |session_id| {
-            if let Some(app) = app.upgrade() {
+            if let Some(app) = screen.app.upgrade() {
                 app.set_selected_session(session_id);
             }
-            refresh();
+            screen.refresh(true);
         }
     });
 
     app.on_set_filter({
-        let app = app.as_weak();
-        let refresh = refresh.clone();
+        let screen = screen.clone();
         move |filter| {
-            if let Some(app) = app.upgrade() {
+            if let Some(app) = screen.app.upgrade() {
                 app.set_filter(filter);
             }
-            refresh();
+            screen.refresh(true);
         }
     });
 
     app.on_toggle_event({
-        let timeline = timeline.clone();
+        let screen = screen.clone();
         move |index| {
-            let index = index as usize;
-            if let Some(mut row) = timeline.row_data(index) {
+            let Ok(index) = usize::try_from(index) else {
+                return;
+            };
+            if let Some(mut row) = screen.rows.row_data(index) {
                 row.expanded = !row.expanded;
-                timeline.set_row_data(index, row);
+                let key = row.key.to_string();
+                let mut expanded = screen.expanded.borrow_mut();
+                if row.expanded {
+                    expanded.insert(key);
+                } else {
+                    expanded.remove(&key);
+                }
+                screen.rows.set_row_data(index, row);
             }
         }
     });
 
     app.on_resolve_attention({
-        let attention = attention.clone();
+        let screen = screen.clone();
         move |id| {
-            if let Some(pos) = attention.iter().position(|a| a.id == id) {
-                attention.remove(pos);
+            let now = screen.clock.now_millis();
+            if let Err(e) = screen.attention.resolve(AttentionId(i64::from(id)), now) {
+                *screen.note.borrow_mut() = format!("no se pudo marcar: {}", e.message());
             }
+            if let Some(pos) = screen.inbox.iter().position(|a| a.id == id) {
+                screen.inbox.remove(pos);
+            }
+            screen.refresh(false);
         }
     });
 
     app.run()
-}
-
-const GLOBAL_TITLE: &str = "Timeline global";
-
-/// Category chips above the timeline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Filter {
-    All,
-    Tools,
-    Permissions,
-    Errors,
-}
-
-impl Filter {
-    fn parse(value: &str) -> Self {
-        match value {
-            "tool" => Self::Tools,
-            "permission" => Self::Permissions,
-            "error" => Self::Errors,
-            _ => Self::All,
-        }
-    }
-
-    fn matches(self, e: &TimelineRow) -> bool {
-        match self {
-            Self::All => true,
-            Self::Tools => e.kind == "herramienta",
-            Self::Permissions => e.kind == "permiso",
-            Self::Errors => e.status == "error",
-        }
-    }
-}
-
-/// Events of one session (or all when `session_id` is empty) that match the
-/// category filter, keeping their order.
-fn filter_timeline(events: &[TimelineRow], session_id: &str, filter: Filter) -> Vec<TimelineRow> {
-    events
-        .iter()
-        .filter(|e| session_id.is_empty() || e.session_id == session_id)
-        .filter(|e| filter.matches(e))
-        .cloned()
-        .collect()
-}
-
-fn timeline_title(events: &[TimelineRow], session_id: &str) -> String {
-    if session_id.is_empty() {
-        return GLOBAL_TITLE.to_string();
-    }
-    events
-        .iter()
-        .find(|e| e.session_id == session_id)
-        .map(|e| e.session_label.to_string())
-        .unwrap_or_else(|| GLOBAL_TITLE.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_session_id_shows_whole_timeline() {
-        let all = sample::load().timeline;
-        let filtered = filter_timeline(&all, "", Filter::All);
-        assert_eq!(filtered.len(), all.len());
-        assert_eq!(timeline_title(&all, ""), GLOBAL_TITLE);
-    }
-
-    #[test]
-    fn session_id_keeps_only_that_session_in_order() {
-        let all = sample::load().timeline;
-        let filtered = filter_timeline(&all, "s-api", Filter::All);
-        assert!(!filtered.is_empty());
-        assert!(filtered.iter().all(|e| e.session_id == "s-api"));
-        let times: Vec<_> = filtered.iter().map(|e| e.time.to_string()).collect();
-        let mut sorted = times.clone();
-        sorted.sort_by(|a, b| b.cmp(a));
-        assert_eq!(times, sorted, "newest first must be preserved");
-        assert_eq!(
-            timeline_title(&all, "s-api"),
-            "Loyall · Refactor de campañas push"
-        );
-    }
-
-    #[test]
-    fn unknown_session_yields_empty_timeline_with_global_title() {
-        let all = sample::load().timeline;
-        assert!(filter_timeline(&all, "nope", Filter::All).is_empty());
-        assert_eq!(timeline_title(&all, "nope"), GLOBAL_TITLE);
-    }
-
-    #[test]
-    fn category_filters_select_matching_events() {
-        let all = sample::load().timeline;
-        let tools = filter_timeline(&all, "", Filter::Tools);
-        assert!(!tools.is_empty() && tools.iter().all(|e| e.kind == "herramienta"));
-        let perms = filter_timeline(&all, "", Filter::Permissions);
-        assert!(!perms.is_empty() && perms.iter().all(|e| e.kind == "permiso"));
-        let errors = filter_timeline(&all, "", Filter::Errors);
-        assert!(!errors.is_empty() && errors.iter().all(|e| e.status == "error"));
-    }
-
-    #[test]
-    fn session_and_category_filters_combine() {
-        let all = sample::load().timeline;
-        assert!(filter_timeline(&all, "s-api", Filter::Errors).is_empty());
-        assert_eq!(filter_timeline(&all, "s-disco", Filter::Errors).len(), 1);
-    }
-
-    #[test]
-    fn unknown_filter_value_falls_back_to_all() {
-        assert_eq!(Filter::parse("whatever"), Filter::All);
-        assert_eq!(Filter::parse("tool"), Filter::Tools);
-    }
 }

@@ -1,0 +1,343 @@
+//! Timeline projection: turns the stream of stored events into the entries the
+//! user reads. Pure and incremental (`apply` one event at a time), so the UI
+//! only renders and tests can pin down every grouping rule.
+//!
+//! Rules:
+//! * `PreToolUse` + `PostToolUse`/`PostToolUseFailure` with the same
+//!   `tool_use_id` are one entry (running → done / failed).
+//! * Consecutive reads, searches or edits of the same session collapse into
+//!   one entry ("Leyó 3 archivos"), even if other sessions interleave.
+//! * Permission requests and "waiting for input" notices stay `Waiting` until
+//!   that session does something else.
+//! * Tools that only state intent (TodoWrite, ExitPlanMode) are `Intention`
+//!   entries with `Origin::Declared`. No progress percentages are invented.
+
+use std::collections::HashMap;
+
+use crate::domain::{Event, EventKind, Millis, Origin, SessionId};
+
+const TITLE_MAX_CHARS: usize = 48;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntryKind {
+    Session,
+    Prompt,
+    Tool,
+    Intention,
+    Permission,
+    Notice,
+    Turn,
+    Other,
+}
+
+impl EntryKind {
+    /// Spanish tag shown on the card.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Session => "sesión",
+            Self::Prompt => "prompt",
+            Self::Tool => "herramienta",
+            Self::Intention => "intención",
+            Self::Permission => "permiso",
+            Self::Notice => "aviso",
+            Self::Turn => "turno",
+            Self::Other => "otro",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntryStatus {
+    Running,
+    Done,
+    Failed,
+    Waiting,
+}
+
+impl EntryStatus {
+    /// Status key understood by the UI theme.
+    pub fn as_ui(self) -> &'static str {
+        match self {
+            Self::Running => "active",
+            Self::Done => "done",
+            Self::Failed => "error",
+            Self::Waiting => "waiting",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineEntry {
+    /// Stable identity across updates (key of the first event).
+    pub key: String,
+    pub session_id: SessionId,
+    pub started_at: Millis,
+    pub updated_at: Millis,
+    pub kind: EntryKind,
+    pub status: EntryStatus,
+    pub origin: Origin,
+    pub description: String,
+    pub tool: Option<String>,
+    pub command: Option<String>,
+    pub files: Vec<String>,
+    pub result: Option<String>,
+    /// How many tool calls this entry stands for.
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Read,
+    Search,
+    Edit,
+}
+
+fn family(tool: &str) -> Option<Family> {
+    match tool {
+        "Read" => Some(Family::Read),
+        "Grep" | "Glob" => Some(Family::Search),
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => Some(Family::Edit),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Timeline {
+    entries: Vec<TimelineEntry>,
+    by_tool_use: HashMap<(SessionId, String), usize>,
+    /// Unfinished tool calls per entry.
+    pending: HashMap<usize, u32>,
+    family_of: HashMap<usize, Family>,
+    last_of_session: HashMap<SessionId, usize>,
+    waiting: HashMap<SessionId, Vec<usize>>,
+    titles: HashMap<SessionId, String>,
+}
+
+impl Timeline {
+    /// Oldest first.
+    pub fn entries(&self) -> &[TimelineEntry] {
+        &self.entries
+    }
+
+    pub fn newest_first(&self) -> impl Iterator<Item = &TimelineEntry> {
+        self.entries.iter().rev()
+    }
+
+    /// Short title for a session: the start of its first prompt.
+    pub fn session_title(&self, id: &SessionId) -> Option<&str> {
+        self.titles.get(id).map(String::as_str)
+    }
+
+    /// Applies one event; returns whether anything visible changed.
+    pub fn apply(&mut self, event: &Event) -> bool {
+        let d = &event.data;
+        let at = d.occurred_at;
+        match &d.kind {
+            EventKind::PermissionRequested => {
+                let idx = self.push(event, EntryKind::Permission, EntryStatus::Waiting);
+                self.waiting
+                    .entry(d.session_id.clone())
+                    .or_default()
+                    .push(idx);
+                true
+            }
+            EventKind::Notification => {
+                let subtype = d.subtype.as_deref();
+                if subtype == Some("permission_prompt")
+                    && self.has_waiting(&d.session_id, EntryKind::Permission)
+                {
+                    return false; // same request, already on screen
+                }
+                let waits = matches!(
+                    subtype,
+                    Some("permission_prompt" | "idle_prompt" | "elicitation_dialog")
+                );
+                let status = if waits {
+                    EntryStatus::Waiting
+                } else {
+                    EntryStatus::Done
+                };
+                let idx = self.push(event, EntryKind::Notice, status);
+                if waits {
+                    self.waiting
+                        .entry(d.session_id.clone())
+                        .or_default()
+                        .push(idx);
+                }
+                true
+            }
+            kind => {
+                // Anything else means the session moved on.
+                self.resolve_waiting(&d.session_id, at);
+                match kind {
+                    EventKind::ToolStarted => self.tool_started(event),
+                    EventKind::ToolFinished => self.tool_finished(event, false),
+                    EventKind::ToolFailed => self.tool_finished(event, true),
+                    EventKind::PromptSubmitted => {
+                        self.remember_title(event);
+                        self.push(event, EntryKind::Prompt, EntryStatus::Done);
+                    }
+                    EventKind::SessionStarted | EventKind::SessionEnded => {
+                        self.push(event, EntryKind::Session, EntryStatus::Done);
+                    }
+                    EventKind::TurnStopped => {
+                        self.push(event, EntryKind::Turn, EntryStatus::Done);
+                    }
+                    _ => {
+                        self.push(event, EntryKind::Other, EntryStatus::Done);
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    fn push(&mut self, event: &Event, kind: EntryKind, status: EntryStatus) -> usize {
+        let d = &event.data;
+        let idx = self.entries.len();
+        self.entries.push(TimelineEntry {
+            key: format!("e{}", event.id.0),
+            session_id: d.session_id.clone(),
+            started_at: d.occurred_at,
+            updated_at: d.occurred_at,
+            kind,
+            status,
+            origin: d.origin,
+            description: d.summary.clone(),
+            tool: d.tool_name.clone(),
+            command: d.command.clone(),
+            files: d.files.clone(),
+            result: d.result.clone(),
+            count: 1,
+        });
+        self.last_of_session.insert(d.session_id.clone(), idx);
+        if let Some(id) = &d.tool_use_id {
+            self.by_tool_use
+                .insert((d.session_id.clone(), id.clone()), idx);
+        }
+        idx
+    }
+
+    fn tool_started(&mut self, event: &Event) {
+        let d = &event.data;
+        if d.origin == Origin::Declared {
+            self.push(event, EntryKind::Intention, EntryStatus::Done);
+            return;
+        }
+        let fam = d.tool_name.as_deref().and_then(family);
+        if let (Some(fam), Some(&last)) = (fam, self.last_of_session.get(&d.session_id))
+            && self.family_of.get(&last) == Some(&fam)
+            && self.entries[last].status != EntryStatus::Failed
+        {
+            self.merge_into(last, fam, event);
+            return;
+        }
+        let idx = self.push(event, EntryKind::Tool, EntryStatus::Running);
+        self.pending.insert(idx, 1);
+        if let Some(fam) = fam {
+            self.family_of.insert(idx, fam);
+        }
+    }
+
+    fn merge_into(&mut self, idx: usize, fam: Family, event: &Event) {
+        let d = &event.data;
+        let entry = &mut self.entries[idx];
+        entry.count += 1;
+        entry.status = EntryStatus::Running;
+        entry.updated_at = d.occurred_at;
+        for file in &d.files {
+            if !entry.files.contains(file) {
+                entry.files.push(file.clone());
+            }
+        }
+        let n = entry.files.len();
+        match fam {
+            Family::Read if n > 1 => entry.description = format!("Leyó {n} archivos"),
+            Family::Edit if n > 1 => entry.description = format!("Editó {n} archivos"),
+            Family::Search => entry.description = format!("{} búsquedas", entry.count),
+            _ => {}
+        }
+        *self.pending.entry(idx).or_insert(0) += 1;
+        if let Some(id) = &d.tool_use_id {
+            self.by_tool_use
+                .insert((d.session_id.clone(), id.clone()), idx);
+        }
+    }
+
+    fn tool_finished(&mut self, event: &Event, failed: bool) {
+        let d = &event.data;
+        let found = d
+            .tool_use_id
+            .as_ref()
+            .and_then(|id| self.by_tool_use.get(&(d.session_id.clone(), id.clone())))
+            .copied();
+
+        let Some(idx) = found else {
+            // Missed the PreToolUse (e.g. Flowba started mid-session).
+            let (kind, status) = if d.origin == Origin::Declared {
+                (EntryKind::Intention, EntryStatus::Done)
+            } else if failed {
+                (EntryKind::Tool, EntryStatus::Failed)
+            } else {
+                (EntryKind::Tool, EntryStatus::Done)
+            };
+            let idx = self.push(event, kind, status);
+            if let Some(fam) = d.tool_name.as_deref().and_then(family) {
+                self.family_of.insert(idx, fam);
+            }
+            return;
+        };
+
+        let entry = &mut self.entries[idx];
+        entry.updated_at = d.occurred_at;
+        if entry.kind == EntryKind::Intention {
+            return;
+        }
+        if d.result.is_some() {
+            entry.result = d.result.clone();
+        }
+        let left = self.pending.entry(idx).or_insert(1);
+        *left = left.saturating_sub(1);
+        if failed {
+            entry.status = EntryStatus::Failed;
+        } else if *left == 0 && entry.status != EntryStatus::Failed {
+            entry.status = EntryStatus::Done;
+        }
+    }
+
+    fn has_waiting(&self, session: &SessionId, kind: EntryKind) -> bool {
+        self.waiting
+            .get(session)
+            .is_some_and(|list| list.iter().any(|&i| self.entries[i].kind == kind))
+    }
+
+    fn resolve_waiting(&mut self, session: &SessionId, at: Millis) {
+        for idx in self.waiting.remove(session).unwrap_or_default() {
+            let entry = &mut self.entries[idx];
+            if entry.status == EntryStatus::Waiting {
+                entry.status = EntryStatus::Done;
+                entry.updated_at = at;
+            }
+        }
+    }
+
+    fn remember_title(&mut self, event: &Event) {
+        let d = &event.data;
+        if self.titles.contains_key(&d.session_id) {
+            return;
+        }
+        let text = d
+            .summary
+            .strip_prefix("Prompt: ")
+            .unwrap_or(&d.summary)
+            .trim();
+        if text.is_empty() {
+            return;
+        }
+        let title = match text.char_indices().nth(TITLE_MAX_CHARS) {
+            Some((cut, _)) => format!("{}…", text[..cut].trim_end()),
+            None => text.to_string(),
+        };
+        self.titles.insert(d.session_id.clone(), title);
+    }
+}

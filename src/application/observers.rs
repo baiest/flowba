@@ -1,9 +1,11 @@
 //! Built-in observers of the event bus.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::observer::EventObserver;
 use super::ports::{AttentionStore, SessionStore, StoreError};
+use super::timeline::Timeline;
 use crate::domain::{
     AttentionKind, Event, EventKind, NewAttention, Session, SessionStatus, project_name_from_cwd,
 };
@@ -54,6 +56,44 @@ impl EventObserver for SessionTracker {
         };
 
         self.sessions.save(&session)
+    }
+}
+
+/// Feeds the in-memory [`Timeline`] projection and flags when it changed, so
+/// the GUI re-renders only when needed. Holds no UI types.
+pub struct TimelineFeed {
+    timeline: Arc<Mutex<Timeline>>,
+    dirty: AtomicBool,
+}
+
+impl TimelineFeed {
+    pub fn new(timeline: Arc<Mutex<Timeline>>) -> Self {
+        Self {
+            timeline,
+            dirty: AtomicBool::new(false),
+        }
+    }
+
+    /// True if the timeline changed since the last call.
+    pub fn take_dirty(&self) -> bool {
+        self.dirty.swap(false, Ordering::SeqCst)
+    }
+}
+
+impl EventObserver for TimelineFeed {
+    fn name(&self) -> &'static str {
+        "timeline_feed"
+    }
+
+    fn on_event(&self, event: &Event) -> Result<(), StoreError> {
+        let mut timeline = self
+            .timeline
+            .lock()
+            .map_err(|_| StoreError::new("timeline lock poisoned"))?;
+        if timeline.apply(event) {
+            self.dirty.store(true, Ordering::SeqCst);
+        }
+        Ok(())
     }
 }
 

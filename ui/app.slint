@@ -17,6 +17,8 @@ export struct SidebarRow {
 
 // origin: "observed" (seen via hooks) | "declared" (stated by Claude)
 export struct TimelineRow {
+    // Stable identity of the entry across updates.
+    key: string,
     session-id: string,
     session-label: string,
     time: string,

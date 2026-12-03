@@ -44,6 +44,8 @@ pub trait EventStore: Send + Sync {
     fn append(&self, event: &NewEvent) -> StoreResult<AppendOutcome>;
     /// Events with id greater than `after`, oldest first, at most `limit`.
     fn since(&self, after: EventId, limit: usize) -> StoreResult<Vec<Event>>;
+    /// The newest `limit` events, oldest first.
+    fn recent(&self, limit: usize) -> StoreResult<Vec<Event>>;
     /// All events of one session, oldest first.
     fn by_session(&self, session: &SessionId) -> StoreResult<Vec<Event>>;
 }
