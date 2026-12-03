@@ -19,9 +19,20 @@ feat/* ──PR──▶ develop ──PR──▶ main ──tag──▶ draft
   builds the installer and the `.dmg` without releasing, so a packaging
   problem shows up before the tag. It also checks that the version in
   `Cargo.toml` is not tagged yet and has its `CHANGELOG.md` section.
-- After a release, bring `develop` up to date with `main`
-  (`git checkout develop && git merge main && git push`).
-- Changes to docs only (`*.md`, `docs/`) do not run CI.
+- After a release, bring `develop` up to date with `main` through a PR from
+  `main` to `develop`.
+- Changes to docs only (`*.md`, `docs/`) skip the build and the tests.
+- Urgent fixes: branch `hotfix/*` from `main`, PR to `main`, then the usual
+  PR from `main` to `develop`.
+
+### Branch rules
+Both `develop` and `main` are protected by repository rulesets: no direct
+pushes, no force pushes, no deletion; every change goes through a PR, and it
+can only be merged when its checks pass.
+- `develop` requires **CI ok** (the job that sums up all of CI).
+- `main` requires **CI ok** and the *Release* dry run: **Check version**
+  (also rejects PRs that do not come from `develop` or `hotfix/*`),
+  **Windows installer** and **macOS app (universal)**.
 
 ```
 main ──●──●──●────────●──▶

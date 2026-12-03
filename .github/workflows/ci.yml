@@ -8,10 +8,12 @@ name: CI
 #   feature -> develop  fast: tests on Windows only, macOS gets lint only.
 #   develop -> main     full: tests on both. release.yml also builds the
 #                       installer and the .dmg as a dry run.
+#
+# Branch rules require the single "CI ok" check. A PR that only touches docs
+# skips the rest, and "CI ok" still passes so it can be merged.
 
 on:
   pull_request:
-    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
   workflow_dispatch:
 
 permissions:
@@ -22,8 +24,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Code changed?
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          if [ -z "$GITHUB_BASE_REF" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files="$(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")"
+          echo "$files"
+          if echo "$files" | grep -qvE '(\.md$|^docs/|^LICENSE$)'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   format:
     name: Format
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +60,8 @@ jobs:
 
   dependencies:
     name: Dependencies (security advisories)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -71,3 +99,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
+
+  ok:
+    # The one check the branch rules require: fails if any job above failed or
+    # was cancelled; skipped jobs (docs-only PR) count as fine.
+    name: CI ok
+    if: always()
+    needs: [changes, format, dependencies, lint, test]
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::some CI job failed or was cancelled"
+          exit 1
+      - run: echo "all checks passed or were skipped"

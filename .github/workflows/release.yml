@@ -40,6 +40,11 @@ jobs:
               exit 1
             fi
           else
+            # main only takes versions from develop (or an urgent hotfix/*).
+            if [ "$GITHUB_HEAD_REF" != "develop" ] && [[ "$GITHUB_HEAD_REF" != hotfix/* ]]; then
+              echo "::error::PRs to main come from develop (or hotfix/*), not $GITHUB_HEAD_REF"
+              exit 1
+            fi
             # Going to main: the version must be new and have its changelog.
             if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
               echo "::error::v$version is already tagged: bump the version in Cargo.toml"
