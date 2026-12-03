@@ -7,7 +7,7 @@ use std::fmt;
 
 use crate::domain::{
     AttentionId, AttentionItem, AttentionKind, Event, EventId, Millis, NewAttention, NewEvent,
-    Session, SessionId,
+    Session, SessionId, TitleSource,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +63,19 @@ pub trait SessionStore: Send + Sync {
     fn list(&self) -> StoreResult<Vec<Session>>;
     /// Returns false if there was no such session.
     fn delete(&self, id: &SessionId) -> StoreResult<bool>;
+    /// Sets the title unless the current one comes from a higher-priority
+    /// source (see `TitleSource`). Returns whether it was applied.
+    fn set_title(
+        &self,
+        id: &SessionId,
+        title: &str,
+        source: TitleSource,
+        at: Millis,
+    ) -> StoreResult<bool>;
+    /// Stores Claude's last message of a finished turn. False if no such session.
+    fn set_last_message(&self, id: &SessionId, message: &str, at: Millis) -> StoreResult<bool>;
+    /// The user opened the session. False if no such session.
+    fn mark_seen(&self, id: &SessionId, at: Millis) -> StoreResult<bool>;
 }
 
 pub trait AttentionStore: Send + Sync {

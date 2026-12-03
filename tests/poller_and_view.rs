@@ -135,6 +135,7 @@ fn session(id: &str, project: &str, last: i64) -> Session {
         started_at: T0,
         last_event_at: last,
         ended_at: None,
+        digest: Default::default(),
     }
 }
 

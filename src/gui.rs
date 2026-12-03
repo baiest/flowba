@@ -411,6 +411,7 @@ mod tests {
             started_at: T0,
             last_event_at: last,
             ended_at: None,
+            digest: Default::default(),
         }
     }
 

@@ -10,7 +10,7 @@ use crate::application::ports::{
 };
 use crate::domain::{
     AttentionId, AttentionItem, AttentionKind, Event, EventId, Millis, NewAttention, NewEvent,
-    Session, SessionId,
+    Session, SessionId, TitleSource,
 };
 
 fn lock<T>(m: &Mutex<T>) -> StoreResult<std::sync::MutexGuard<'_, T>> {
@@ -109,7 +109,13 @@ impl SessionStore for InMemorySessionStore {
     }
 
     fn save(&self, session: &Session) -> StoreResult<()> {
-        lock(&self.sessions)?.insert(session.id.clone(), session.clone());
+        let mut sessions = lock(&self.sessions)?;
+        let mut stored = session.clone();
+        // Like the SQL adapter: `save` never touches the digest of an existing session.
+        if let Some(old) = sessions.get(&session.id) {
+            stored.digest = old.digest.clone();
+        }
+        sessions.insert(session.id.clone(), stored);
         Ok(())
     }
 
@@ -125,6 +131,46 @@ impl SessionStore for InMemorySessionStore {
 
     fn delete(&self, id: &SessionId) -> StoreResult<bool> {
         Ok(lock(&self.sessions)?.remove(id).is_some())
+    }
+
+    fn set_title(
+        &self,
+        id: &SessionId,
+        title: &str,
+        source: TitleSource,
+        at: Millis,
+    ) -> StoreResult<bool> {
+        let mut sessions = lock(&self.sessions)?;
+        let Some(session) = sessions.get_mut(id) else {
+            return Ok(false);
+        };
+        let digest = &mut session.digest;
+        if digest.title_source.is_some_and(|current| current > source) {
+            return Ok(false);
+        }
+        digest.title = Some(title.to_string());
+        digest.title_source = Some(source);
+        digest.title_updated_at = Some(at);
+        Ok(true)
+    }
+
+    fn set_last_message(&self, id: &SessionId, message: &str, at: Millis) -> StoreResult<bool> {
+        let mut sessions = lock(&self.sessions)?;
+        let Some(session) = sessions.get_mut(id) else {
+            return Ok(false);
+        };
+        session.digest.last_message = Some(message.to_string());
+        session.digest.last_message_at = Some(at);
+        Ok(true)
+    }
+
+    fn mark_seen(&self, id: &SessionId, at: Millis) -> StoreResult<bool> {
+        let mut sessions = lock(&self.sessions)?;
+        let Some(session) = sessions.get_mut(id) else {
+            return Ok(false);
+        };
+        session.digest.seen_at = Some(at);
+        Ok(true)
     }
 }
 

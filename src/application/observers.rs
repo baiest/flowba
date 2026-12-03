@@ -45,6 +45,7 @@ impl EventObserver for SessionTracker {
                 started_at: e.occurred_at,
                 last_event_at: e.occurred_at,
                 ended_at: None,
+                digest: Default::default(),
             });
 
         if session.cwd.is_empty() && !e.cwd.is_empty() {
