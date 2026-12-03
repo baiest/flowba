@@ -230,6 +230,18 @@ pub fn delete_warning(
     Some(text)
 }
 
+/// Download bar fraction (0..1) and its caption, e.g. "3,2 de 9,4 MB".
+pub fn download_progress(done: u64, total: Option<u64>) -> (f32, String) {
+    let mb = |b: u64| format!("{:.1}", b as f64 / 1_048_576.0).replace('.', ",");
+    match total.filter(|t| *t > 0) {
+        Some(total) => (
+            (done as f64 / total as f64).clamp(0.0, 1.0) as f32,
+            format!("{} de {} MB", mb(done), mb(total)),
+        ),
+        None => (0.0, format!("{} MB", mb(done))),
+    }
+}
+
 /// Line shown under the timeline header after opening a terminal.
 pub fn launch_note(
     cwd: &Path,
@@ -540,6 +552,15 @@ mod tests {
 
         assert_eq!(delete_warning(&list, &labels, "nope"), None);
         assert_eq!(delete_warning(&list, &labels, ""), None);
+    }
+
+    #[test]
+    fn download_progress_is_a_fraction_and_megabytes() {
+        let (f, text) = download_progress(1_048_576, Some(4 * 1_048_576));
+        assert!((f - 0.25).abs() < f32::EPSILON);
+        assert_eq!(text, "1,0 de 4,0 MB");
+        assert_eq!(download_progress(10, Some(0)).0, 0.0);
+        assert_eq!(download_progress(3 * 524_288, None).1, "1,5 MB");
     }
 
     #[test]

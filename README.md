@@ -19,8 +19,12 @@ what each agent is doing, in which project, and what it needs from you.
   delete the ones you no longer need from Flowba.
 - **Local and private**: reads Claude Code's official hooks and stores
   everything in SQLite on your machine. No servers, no account, no telemetry.
+- **Updates itself**: checks GitHub for new versions, verifies the download
+  against the release's SHA-256 sums and restarts on the new one. The check is
+  Flowba's only internet connection, sends nothing about you, and can be
+  turned off in *Configuración* (settings).
 
-> Status: **beta** (`0.0.1-beta.2`). Windows 10/11 and macOS 11+.
+> Status: **beta** (`0.0.1-beta.3`). Windows 10/11 and macOS 11+.
 > The interface is in Spanish for now.
 
 ## Install
@@ -40,6 +44,10 @@ each release's notes.
 Then open Flowba and click **Conectar** (*Connect*). Flowba adds its hooks to
 `~/.claude/settings.json` (after backing it up, without touching anything
 else). Claude Code sessions you start from then on show up in the timeline.
+
+From 0.0.1-beta.3 on, new versions install themselves: Flowba shows
+*"Flowba X disponible"* (available) and **Actualizar** (update) does the rest.
+Copies run from the portable zip only get a link to the download page.
 
 ## How it works
 ```

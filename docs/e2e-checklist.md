@@ -90,14 +90,31 @@ Start a **new** Claude Code session in the test project.
 - [ ] Without Claude Code installed (or not on `PATH`), Flowba shows a red note
       saying `claude` was not found (Windows).
 
-## 8. Persistence and robustness
+## 8. Settings and updates
+- [ ] The gear at the bottom of the sidebar opens *Configuración* (settings);
+      *Volver al timeline* (back) returns.
+- [ ] *Conexiones → Claude Code* shows the connection state; *Desconectar*
+      and *Conectar* work from there.
+- [ ] *Actualizaciones → Buscar ahora* (check now) answers *Estás al día*
+      (up to date) or offers a newer version.
+- [ ] Turning *Buscar actualizaciones automáticamente* off survives a restart.
+- [ ] *Datos → Abrir carpeta* opens the folder with `flowba.db`.
+- [ ] With an older version installed (or `FLOWBA_UPDATE_FROM=<older>`), a
+      green *"Flowba X disponible"* banner appears; *Más tarde* hides it.
+- [ ] **Actualizar** shows the download progress, closes Flowba and reopens
+      the new version by itself; the footer shows the new version, history is
+      intact and Claude Code is still connected.
+- [ ] A portable copy shows **Descargar** (download), which opens the
+      release page.
+
+## 9. Persistence and robustness
 - [ ] Close and reopen Flowba: the history is still there.
 - [ ] With Flowba **closed**, use Claude Code: it works normally, and the events
       show up when you open Flowba.
 - [ ] Two sessions at once in different projects are shown separately.
 - [ ] Flowba never prints anything into Claude Code's terminal.
 
-## 9. Disconnect and uninstall
+## 10. Disconnect and uninstall
 - [ ] **Desconectar** (*Disconnect*) → the banner returns; `settings.json` is
       as before (only Flowba's entries removed) and there is a backup.
 - [ ] **Conectar** again works.
@@ -105,7 +122,7 @@ Start a **new** Claude Code session in the test project.
       hooks in `settings.json`.
 - [ ] macOS: Disconnect + moving the app to the Trash leaves `settings.json` clean.
 
-## 10. Upgrade (from the second beta on)
+## 11. Upgrade (from the second beta on)
 - [ ] Installing the new version over the old one keeps the history.
 - [ ] Flowba shows *"El hook instalado es de otra versión"* (hook from another
       version); **Actualizar** (*Update*) brings it back to connected.
