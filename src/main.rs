@@ -5,6 +5,7 @@
 //! source (poller) to the observers, and hands projections to Slint.
 
 mod gui;
+mod live;
 mod updates;
 
 use std::cell::{Cell, RefCell};
@@ -30,6 +31,7 @@ use flowba::application::titles::{
     TITLE_MAX_CHARS, TitleRefresher, TitleRequest, generate_and_store,
 };
 use flowba::domain::{AttentionId, AttentionItem, Session, SessionId, TitleSource};
+use flowba::infrastructure::claude_host::ClaudeHost;
 use flowba::infrastructure::claude_titles::ClaudeTitleGenerator;
 use flowba::infrastructure::clock::SystemClock;
 use flowba::infrastructure::desktop;
@@ -41,7 +43,7 @@ use flowba::infrastructure::memory::{
 use flowba::infrastructure::paths::{data_dir, db_path, no_project_dir, system_env};
 use flowba::infrastructure::preferences::{PREFERENCES_FILE, Preferences};
 use flowba::infrastructure::sqlite::SqliteStore;
-use flowba::infrastructure::terminal::{self, ClaudeLaunch};
+use flowba::infrastructure::terminal;
 use flowba::infrastructure::updater::{self, UpdaterArgs, install_kind};
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::window::UserAttentionType;
@@ -120,6 +122,7 @@ struct Screen {
     /// Result of the last connect/disconnect, shown under the banner.
     hook_detail: RefCell<String>,
     updates: UpdateFlow,
+    live: live::LiveSessions,
     prefs_path: PathBuf,
     finishes: RefCell<FinishNotifier>,
     titles: RefCell<TitleRefresher>,
@@ -209,9 +212,37 @@ impl Screen {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let launch = ClaudeLaunch::New;
-        let (note, ok) = gui::launch_note(cwd, &launch, terminal::open_claude(cwd, &launch));
-        show_launch(&app, note, ok);
+        if !cwd.is_dir() {
+            show_launch(
+                &app,
+                format!("La carpeta ya no existe: {}", cwd.display()),
+                false,
+            );
+            return;
+        }
+        match self.live.start(cwd) {
+            Ok(key) => {
+                app.set_continue_warning("".into());
+                app.set_delete_warning("".into());
+                app.set_show_activity(false);
+                app.set_renaming(false);
+                app.set_selected_session(key.into());
+                show_launch(
+                    &app,
+                    format!(
+                        "Sesión nueva en {}. Escribe tu primer mensaje.",
+                        cwd.display()
+                    ),
+                    true,
+                );
+                self.refresh(true);
+            }
+            Err(e) => show_launch(
+                &app,
+                format!("No se pudo abrir Claude Code: {}", gui::es_host_error(&e)),
+                false,
+            ),
+        }
     }
 
     /// "Elegir carpeta…": the system folder dialog, then a new session.
@@ -313,6 +344,11 @@ impl Screen {
             problems.push(e.message().to_string());
             Vec::new()
         });
+        for (local, session) in self.live.pump() {
+            if app.get_selected_session() == local.as_str() {
+                app.set_selected_session(session.as_str().into());
+            }
+        }
         let labels = gui::session_labels(&sessions, &timeline);
         let labels_changed = *self.labels.borrow() != labels;
 
@@ -412,6 +448,52 @@ impl Screen {
         app.set_detail_title(card.map(|c| c.title.clone()).unwrap_or_default().into());
         app.set_detail_cwd(card.map(|c| c.cwd.clone()).unwrap_or_default().into());
         app.set_detail_activity(activity.into());
+        self.show_live(app, &selected);
+    }
+
+    /// For a session Flowba runs itself: what it is doing now, the permission
+    /// it waits on, and the writing box.
+    fn show_live(&self, app: &AppWindow, selected: &str) {
+        let view = self.live.view(selected);
+        app.set_live(view.is_some());
+        let Some(view) = view else {
+            app.set_live_busy(false);
+            app.set_live_permission("".into());
+            return;
+        };
+        app.set_live_busy(view.busy);
+        app.set_live_permission(
+            view.permission
+                .as_ref()
+                .map(|p| p.summary.clone())
+                .unwrap_or_default()
+                .into(),
+        );
+        if !view.text.is_empty() {
+            app.set_detail_message(view.text.clone().into());
+        }
+        let headline = if view.ended {
+            "La sesión terminó.".to_string()
+        } else if view.permission.is_some() {
+            "Te espera: permiso".to_string()
+        } else if let Some(tool) = &view.tool {
+            format!("Trabajando · {tool}")
+        } else if view.busy {
+            "Claude está pensando…".to_string()
+        } else if view.failed {
+            "El último turno falló.".to_string()
+        } else if view.text.is_empty() {
+            "Sesión nueva. Escribe tu primer mensaje.".to_string()
+        } else {
+            "Lista. Escribe tu siguiente mensaje.".to_string()
+        };
+        app.set_detail_headline(headline.into());
+        if app.get_detail_cwd().is_empty() {
+            app.set_detail_cwd(view.cwd.display().to_string().into());
+        }
+        if app.get_detail_title().is_empty() {
+            app.set_detail_title("Sesión nueva".into());
+        }
     }
 
     /// Hands sessions that are due for a generated name to the worker (only
@@ -539,6 +621,7 @@ fn main() -> Result<(), slint::PlatformError> {
         hook: HookSetup::from_env(system_env),
         hook_detail: RefCell::default(),
         updates: UpdateFlow::start(Arc::new(GitHubReleases::default()), install.clone(), &data),
+        live: live::LiveSessions::new(Arc::new(ClaudeHost)),
         prefs_path: data.join(PREFERENCES_FILE),
         finishes: RefCell::default(),
         titles: RefCell::new(TitleRefresher::new(SystemClock.now_millis())),
@@ -577,6 +660,49 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             if let Some(app) = screen.app.upgrade() {
                 screen.updates.check_now(&app);
+            }
+        }
+    });
+    app.on_send_message({
+        let screen = screen.clone();
+        move |text| {
+            let Some(app) = screen.app.upgrade() else {
+                return;
+            };
+            let selected = app.get_selected_session();
+            if let Err(e) = screen.live.send(selected.as_str(), text.trim()) {
+                show_launch(
+                    &app,
+                    format!("No se pudo enviar: {}", gui::es_host_error(&e)),
+                    false,
+                );
+            }
+            screen.refresh(false);
+        }
+    });
+    app.on_answer_permission({
+        let screen = screen.clone();
+        move |allow| {
+            let Some(app) = screen.app.upgrade() else {
+                return;
+            };
+            let selected = app.get_selected_session();
+            if let Err(e) = screen.live.answer(selected.as_str(), allow) {
+                show_launch(
+                    &app,
+                    format!("No se pudo responder: {}", gui::es_host_error(&e)),
+                    false,
+                );
+            }
+            screen.refresh(false);
+        }
+    });
+    app.on_stop_live({
+        let screen = screen.clone();
+        move || {
+            if let Some(app) = screen.app.upgrade() {
+                screen.live.stop(app.get_selected_session().as_str());
+                screen.refresh(true);
             }
         }
     });
@@ -779,5 +905,8 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    app.run()
+    let result = app.run();
+    // Close the Claude Code processes Flowba started.
+    screen.live.stop_all();
+    result
 }

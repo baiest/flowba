@@ -508,6 +508,67 @@ component SidebarEntry inherits Rectangle {
     }
 }
 
+// Where the person writes to a session run inside Flowba. Enter sends.
+component Composer inherits Rectangle {
+    in property <bool> busy;
+    callback send(string);
+    callback stop();
+
+    height: 40px;
+    border-radius: 10px;
+    background: Theme.container;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.primary.transparentize(0.5) : Theme.outline-variant;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 8px;
+        Rectangle {
+            horizontal-stretch: 1;
+            input := TextInput {
+                width: parent.width;
+                height: parent.height;
+                color: Theme.on-surface;
+                font-size: 13px;
+                vertical-alignment: center;
+                single-line: true;
+                enabled: !root.busy;
+                accepted => {
+                    if (self.text != "") {
+                        root.send(self.text);
+                        self.text = "";
+                    }
+                }
+            }
+            if input.text == "": Text {
+                text: root.busy ? "Claude está trabajando…" : "Escríbele a Claude";
+                color: Theme.outline;
+                font-size: 13px;
+                vertical-alignment: center;
+                width: parent.width;
+                height: parent.height;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            if root.busy: GhostButton {
+                text: "Detener";
+                clicked => { root.stop(); }
+            }
+            if !root.busy: PrimaryButton {
+                text: "Enviar";
+                clicked => {
+                    if (input.text != "") {
+                        root.send(input.text);
+                        input.text = "";
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Inline editor for a session's name: Enter saves, Esc cancels.
 component RenameBox inherits Rectangle {
     in property <string> initial;
@@ -1450,6 +1511,13 @@ export component AppWindow inherits Window {
     in-out property <string> filter: "all";
     in property <string> timeline-title: "Timeline global";
     in property <string> detail-title;
+    // A session Flowba runs itself: writing box, stop, permission buttons.
+    in property <bool> live;
+    in property <bool> live-busy;
+    in property <string> live-permission;
+    callback send-message(string);
+    callback stop-live();
+    callback answer-permission(bool);
     in-out property <bool> renaming;
     in-out property <bool> generate-titles;
     callback rename-session(string, string);
@@ -1829,6 +1897,7 @@ export component AppWindow inherits Window {
                 // Only as tall as its content; the rest goes to the timeline.
                 vertical-stretch: 0;
                 alignment: start;
+                spacing: 10px;
               Rectangle {
                 background: Theme.surface-low;
                 border-radius: 10px;
@@ -1893,6 +1962,37 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+              }
+              if root.live && root.live-permission != "": Rectangle {
+                  background: Theme.tertiary.transparentize(0.88);
+                  border-radius: 10px;
+                  border-width: 1px;
+                  border-color: Theme.tertiary;
+                  HorizontalLayout {
+                      padding: 12px;
+                      spacing: 10px;
+                      Text {
+                          horizontal-stretch: 1;
+                          text: "Claude quiere: " + root.live-permission;
+                          color: Theme.on-surface;
+                          font-size: 13px;
+                          wrap: word-wrap;
+                          vertical-alignment: center;
+                      }
+                      VerticalLayout {
+                          alignment: center;
+                          PrimaryButton { text: "Permitir"; clicked => { root.answer-permission(true); } }
+                      }
+                      VerticalLayout {
+                          alignment: center;
+                          GhostButton { text: "Negar"; clicked => { root.answer-permission(false); } }
+                      }
+                  }
+              }
+              if root.live: Composer {
+                  busy: root.live-busy;
+                  send(text) => { root.send-message(text); }
+                  stop => { root.stop-live(); }
               }
             }
 

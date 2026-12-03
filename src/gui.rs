@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use flowba::application::overview::{Need, SessionCard, display_title, short_id};
+use flowba::application::ports::HostError;
 use flowba::application::timeline::{EntryKind, EntryStatus, Timeline, TimelineEntry};
 use flowba::application::update::UpdateError;
 use flowba::application::view::{SyncPlan, clock_hms, sync_plan};
@@ -266,6 +267,17 @@ pub fn es_settings_error(e: &SettingsError) -> String {
         SettingsError::UnexpectedShape(e) => {
             format!("settings.json tiene una forma inesperada: {e}")
         }
+    }
+}
+
+pub fn es_host_error(e: &HostError) -> String {
+    match e {
+        HostError::ClaudeNotFound => {
+            "no se encontró el comando `claude`; instala Claude Code y vuelve a intentarlo".into()
+        }
+        HostError::Spawn(e) => format!("no se pudo iniciar Claude Code: {e}"),
+        HostError::Closed => "la sesión ya no está en marcha".into(),
+        HostError::Io(e) => format!("no se pudo hablar con Claude Code: {e}"),
     }
 }
 
