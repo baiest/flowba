@@ -1,0 +1,260 @@
+//! Pure domain model: sessions, events and attention items. No I/O here.
+
+use std::fmt;
+
+/// Unix time in milliseconds.
+pub type Millis = i64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SessionId(String);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidSessionId;
+
+impl fmt::Display for InvalidSessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("session id must not be blank")
+    }
+}
+
+impl std::error::Error for InvalidSessionId {}
+
+impl SessionId {
+    pub fn new(value: impl Into<String>) -> Result<Self, InvalidSessionId> {
+        let value = value.into();
+        if value.trim().is_empty() {
+            Err(InvalidSessionId)
+        } else {
+            Ok(Self(value))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EventId(pub i64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AttentionId(pub i64);
+
+/// What happened, independent of the hook's wire name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum EventKind {
+    SessionStarted,
+    SessionEnded,
+    PromptSubmitted,
+    ToolStarted,
+    ToolFinished,
+    ToolFailed,
+    PermissionRequested,
+    Notification,
+    TurnStopped,
+    /// A hook event Flowba does not model yet; kept so no data is lost.
+    Other(String),
+}
+
+impl EventKind {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::SessionStarted => "session_started",
+            Self::SessionEnded => "session_ended",
+            Self::PromptSubmitted => "prompt_submitted",
+            Self::ToolStarted => "tool_started",
+            Self::ToolFinished => "tool_finished",
+            Self::ToolFailed => "tool_failed",
+            Self::PermissionRequested => "permission_requested",
+            Self::Notification => "notification",
+            Self::TurnStopped => "turn_stopped",
+            Self::Other(name) => name,
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "session_started" => Self::SessionStarted,
+            "session_ended" => Self::SessionEnded,
+            "prompt_submitted" => Self::PromptSubmitted,
+            "tool_started" => Self::ToolStarted,
+            "tool_finished" => Self::ToolFinished,
+            "tool_failed" => Self::ToolFailed,
+            "permission_requested" => Self::PermissionRequested,
+            "notification" => Self::Notification,
+            "turn_stopped" => Self::TurnStopped,
+            other => Self::Other(other.to_string()),
+        }
+    }
+}
+
+/// Whether Flowba saw something happen, or Claude said it intends to do it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Origin {
+    Observed,
+    Declared,
+}
+
+impl Origin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Observed => "observed",
+            Self::Declared => "declared",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "observed" => Some(Self::Observed),
+            "declared" => Some(Self::Declared),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionStatus {
+    Active,
+    Waiting,
+    Error,
+    Done,
+}
+
+impl SessionStatus {
+    /// Status a session moves to after an event of `kind`; `None` keeps it.
+    pub fn after(kind: &EventKind) -> Option<Self> {
+        match kind {
+            EventKind::SessionStarted
+            | EventKind::PromptSubmitted
+            | EventKind::ToolStarted
+            | EventKind::ToolFinished => Some(Self::Active),
+            EventKind::ToolFailed => Some(Self::Error),
+            EventKind::PermissionRequested | EventKind::TurnStopped => Some(Self::Waiting),
+            EventKind::SessionEnded => Some(Self::Done),
+            EventKind::Notification | EventKind::Other(_) => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Waiting => "waiting",
+            Self::Error => "error",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "active" => Some(Self::Active),
+            "waiting" => Some(Self::Waiting),
+            "error" => Some(Self::Error),
+            "done" => Some(Self::Done),
+            _ => None,
+        }
+    }
+}
+
+/// A normalized hook event before it is stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewEvent {
+    pub session_id: SessionId,
+    pub cwd: String,
+    pub occurred_at: Millis,
+    /// Hook name as Claude Code sent it, e.g. `PreToolUse`.
+    pub hook_event: String,
+    pub kind: EventKind,
+    /// Secondary discriminator: notification type, session source/reason.
+    pub subtype: Option<String>,
+    pub tool_name: Option<String>,
+    pub tool_use_id: Option<String>,
+    pub summary: String,
+    pub command: Option<String>,
+    pub files: Vec<String>,
+    pub result: Option<String>,
+    pub origin: Origin,
+    /// Original payload, untouched.
+    pub raw_json: String,
+    /// Idempotency key: equal keys mean the same real-world event.
+    pub dedupe_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub id: EventId,
+    pub data: NewEvent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    pub id: SessionId,
+    pub cwd: String,
+    pub project: String,
+    pub status: SessionStatus,
+    pub started_at: Millis,
+    pub last_event_at: Millis,
+    pub ended_at: Option<Millis>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttentionKind {
+    /// Claude asks to run a tool.
+    Permission,
+    /// Claude is idle, waiting for the human.
+    Input,
+    /// Something is stuck and needs a decision.
+    Blocked,
+}
+
+impl AttentionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Permission => "permission",
+            Self::Input => "input",
+            Self::Blocked => "blocked",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "permission" => Some(Self::Permission),
+            "input" => Some(Self::Input),
+            "blocked" => Some(Self::Blocked),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAttention {
+    pub session_id: SessionId,
+    pub event_id: EventId,
+    pub kind: AttentionKind,
+    pub message: String,
+    pub created_at: Millis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttentionItem {
+    pub id: AttentionId,
+    pub session_id: SessionId,
+    pub event_id: EventId,
+    pub kind: AttentionKind,
+    pub message: String,
+    pub created_at: Millis,
+    pub resolved_at: Option<Millis>,
+}
+
+/// Project label for a working directory: its last path component.
+pub fn project_name_from_cwd(cwd: &str) -> String {
+    cwd.split(['\\', '/'])
+        .rfind(|part| !part.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "(sin proyecto)".to_string())
+}

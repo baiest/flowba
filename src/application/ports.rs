@@ -1,0 +1,72 @@
+//! Ports: the interfaces the application needs from the outside world.
+//! Adapters (SQLite, in-memory, ...) implement them and are injected by the
+//! composition roots, so the storage backend can change without touching
+//! use cases.
+
+use std::fmt;
+
+use crate::domain::{
+    AttentionId, AttentionItem, AttentionKind, Event, EventId, Millis, NewAttention, NewEvent,
+    Session, SessionId,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreError(String);
+
+impl StoreError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "store error: {}", self.0)
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+pub type StoreResult<T> = Result<T, StoreError>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppendOutcome {
+    Inserted(Box<Event>),
+    /// An event with the same dedupe key already exists; nothing changed.
+    Duplicate,
+}
+
+pub trait EventStore: Send + Sync {
+    fn append(&self, event: &NewEvent) -> StoreResult<AppendOutcome>;
+    /// Events with id greater than `after`, oldest first, at most `limit`.
+    fn since(&self, after: EventId, limit: usize) -> StoreResult<Vec<Event>>;
+    /// All events of one session, oldest first.
+    fn by_session(&self, session: &SessionId) -> StoreResult<Vec<Event>>;
+}
+
+pub trait SessionStore: Send + Sync {
+    fn get(&self, id: &SessionId) -> StoreResult<Option<Session>>;
+    /// Insert or replace.
+    fn save(&self, session: &Session) -> StoreResult<()>;
+    /// All sessions, most recent activity first.
+    fn list(&self) -> StoreResult<Vec<Session>>;
+}
+
+pub trait AttentionStore: Send + Sync {
+    fn raise(&self, item: &NewAttention) -> StoreResult<AttentionId>;
+    /// Unresolved items, oldest first.
+    fn pending(&self) -> StoreResult<Vec<AttentionItem>>;
+    fn has_pending(&self, session: &SessionId, kind: AttentionKind) -> StoreResult<bool>;
+    /// Returns false if the item does not exist or was already resolved.
+    fn resolve(&self, id: AttentionId, at: Millis) -> StoreResult<bool>;
+    /// Resolves every pending item of a session; returns how many.
+    fn resolve_session(&self, session: &SessionId, at: Millis) -> StoreResult<usize>;
+}
+
+pub trait Clock: Send + Sync {
+    fn now_millis(&self) -> Millis;
+}
