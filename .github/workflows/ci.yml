@@ -1,13 +1,15 @@
 name: CI
 
-# One job per kind of check. Windows and macOS are only where lint and tests
-# run: both are needed because part of the code only compiles on one of them.
-# Cheap checks go first, so a formatting slip never wakes a macOS machine.
+# One job per kind of check; Windows and macOS are only where lint and tests
+# run (part of the code only compiles on one of them). Cheap checks go first,
+# so a formatting slip never wakes a macOS machine.
+#
+# Branches (see docs/RELEASING.md):
+#   feature -> develop  fast: tests on Windows only, macOS gets lint only.
+#   develop -> main     full: tests on both. release.yml also builds the
+#                       installer and the .dmg as a dry run.
 
 on:
-  push:
-    branches: [main]
-    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
   pull_request:
     paths-ignore: ['**.md', 'docs/**', 'LICENSE']
   workflow_dispatch:
@@ -62,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: ${{ github.base_ref == 'develop' && fromJSON('["windows-latest"]') || fromJSON('["windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
