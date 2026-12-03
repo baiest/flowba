@@ -1,0 +1,8 @@
+{"type":"system","subtype":"init","cwd":"C:\dev\app","session_id":"s-1","tools":["Bash","Write"]}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hola"}},"session_id":"s-1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Write","input":{"file_path":"C:\dev\app\spike.txt","content":"hola"}}]},"session_id":"s-1"}
+{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Write","display_name":"Write","input":{"file_path":"C:\dev\app\spike.txt","content":"hola"},"description":"spike.txt","permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}],"tool_use_id":"toolu_1"}}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"File created successfully","is_error":false}]},"session_id":"s-1"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"Denegado por el usuario en Flowba","is_error":true}]},"session_id":"s-1"}
+{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","session_id":"s-1","result":"listo","permission_denials":[]}
+{"type":"result","subtype":"success","is_error":false,"stop_reason":null,"session_id":"s-1","result":"","permission_denials":[]}
