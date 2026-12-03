@@ -127,6 +127,8 @@ struct Screen {
     live: live::LiveSessions,
     prefs_path: PathBuf,
     finishes: RefCell<FinishNotifier>,
+    /// Folders folded in the sidebar (by working directory).
+    folded: RefCell<HashSet<String>>,
     titles: RefCell<TitleRefresher>,
     /// Requests for the thread that asks Claude Code for session names.
     title_requests: Sender<(SessionId, TitleRequest)>,
@@ -387,7 +389,10 @@ impl Screen {
 
         gui::sync_in_place(
             &self.sidebar,
-            gui::grouped_rows(&filter_cards(&cards, &app.get_search())),
+            gui::grouped_rows(
+                &filter_cards(&cards, &app.get_search()),
+                &self.folded.borrow(),
+            ),
         );
         self.show_detail(&app, &cards, &timeline);
         let counts = gui::status_counts(&sessions);
@@ -654,6 +659,7 @@ fn main() -> Result<(), slint::PlatformError> {
         live: live::LiveSessions::new(Arc::new(ClaudeHost)),
         prefs_path: data.join(PREFERENCES_FILE),
         finishes: RefCell::default(),
+        folded: RefCell::default(),
         titles: RefCell::new(TitleRefresher::new(SystemClock.now_millis())),
         title_requests,
     });
@@ -918,6 +924,20 @@ fn main() -> Result<(), slint::PlatformError> {
                 app.set_filter(filter);
             }
             screen.refresh(true);
+        }
+    });
+
+    app.on_toggle_group({
+        let screen = screen.clone();
+        move |cwd| {
+            {
+                let mut folded = screen.folded.borrow_mut();
+                let key = cwd.to_string();
+                if !folded.remove(&key) {
+                    folded.insert(key);
+                }
+            }
+            screen.refresh(false);
         }
     });
 

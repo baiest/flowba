@@ -16,6 +16,8 @@ export struct SidebarRow {
     status: string,
     // A folder heading (title = project, ago = how many sessions), not a session.
     header: bool,
+    // For a heading: its sessions are hidden.
+    folded: bool,
     need: string,
     // What it is doing, as an icon: thinking | editing | running | reading |
     // searching | waiting | error | done | idle.
@@ -1668,6 +1670,7 @@ export component AppWindow inherits Window {
     callback disconnect-hook();
     callback set-filter(string);
     callback toggle-event(int);
+    callback toggle-group(string);
     callback resolve-attention(int);
 
     HorizontalLayout {
@@ -1735,7 +1738,9 @@ export component AppWindow inherits Window {
                             alignment: start;
                             spacing: 2px;
                             for row in root.sidebar: VerticalLayout {
-                                if row.header: HorizontalLayout {
+                                if row.header: Rectangle {
+                                  height: 30px;
+                                  HorizontalLayout {
                                     padding-left: 10px;
                                     padding-right: 10px;
                                     padding-top: 10px;
@@ -1751,6 +1756,12 @@ export component AppWindow inherits Window {
                                         horizontal-stretch: 1;
                                     }
                                     Text { text: row.ago; color: Theme.outline; font-size: 11px; }
+                                    VerticalLayout { alignment: center; Chevron { open: !row.folded; } }
+                                  }
+                                  TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-group(row.cwd); }
+                                  }
                                 }
                                 if !row.header: SidebarEntry {
                                     entry: row;

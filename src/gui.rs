@@ -139,6 +139,7 @@ pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
             ago: c.ago.as_str().into(),
             status: c.status.as_str().into(),
             header: false,
+            folded: false,
             need: c.need.as_ui().into(),
             activity: c.activity.as_ui().into(),
             label: c.activity.label_es().into(),
@@ -151,7 +152,7 @@ pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
 
 /// The sidebar list grouped by folder, like a file tree: a heading, then that
 /// folder's sessions. Groups keep the order of their most urgent session.
-pub fn grouped_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
+pub fn grouped_rows(cards: &[SessionCard], folded: &HashSet<String>) -> Vec<SidebarRow> {
     let mut order: Vec<&str> = Vec::new();
     for c in cards {
         if !order.contains(&c.cwd.as_str()) {
@@ -162,13 +163,18 @@ pub fn grouped_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
     for cwd in order {
         let group: Vec<SessionCard> = cards.iter().filter(|c| c.cwd == cwd).cloned().collect();
         let rows = card_rows(&group);
+        let is_folded = folded.contains(cwd);
         out.push(SidebarRow {
             header: true,
+            folded: is_folded,
+            cwd: cwd.into(),
             title: group[0].project.as_str().into(),
             ago: group.len().to_string().into(),
             ..Default::default()
         });
-        out.extend(rows);
+        if !is_folded {
+            out.extend(rows);
+        }
     }
     out
 }
@@ -611,12 +617,17 @@ mod tests {
         use flowba::application::overview::build_cards;
         let t = sample_timeline();
         let cards = build_cards(&sessions(), &t, &[], T0 + 120_000);
-        let rows = grouped_rows(&cards);
+        let rows = grouped_rows(&cards, &HashSet::new());
         // two folders: heading, session, heading, session
         assert_eq!(rows.len(), 4);
         assert!(rows[0].header && !rows[1].header && rows[2].header && !rows[3].header);
         assert_eq!(rows[0].ago, "1");
         assert_eq!(rows[0].title, rows[1].project);
+
+        let folded: HashSet<String> = [rows[1].cwd.to_string()].into();
+        let rows = grouped_rows(&cards, &folded);
+        assert_eq!(rows.len(), 3, "a folded folder keeps only its heading");
+        assert!(rows[0].folded);
     }
 
     #[test]
