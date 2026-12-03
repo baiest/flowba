@@ -18,6 +18,9 @@ use chrono::Local;
 use flowba::application::forget::forget_session;
 use flowba::application::observer::EventBus;
 use flowba::application::observers::TimelineFeed;
+use flowba::application::overview::{
+    Need, SessionCard, activity_text_es, build_cards, filter_cards, summarize_latest_turn,
+};
 use flowba::application::poller::StorePoller;
 use flowba::application::ports::{AttentionStore, Clock, EventStore, SessionStore};
 use flowba::application::timeline::Timeline;
@@ -40,7 +43,12 @@ use updates::UpdateFlow;
 
 use gui::Filter;
 
-slint::include_modules!();
+// Generated from ui/app.slint: the complexity lint is for our own code.
+#[allow(clippy::cognitive_complexity)]
+mod ui {
+    slint::include_modules!();
+}
+use ui::*;
 
 /// Events replayed into the timeline on startup.
 const HISTORY_EVENTS: usize = 2000;
@@ -311,17 +319,19 @@ impl Screen {
             problems.push(e.message().to_string());
             Vec::new()
         });
+        let mut cards = build_cards(&sessions, &timeline, &pending, now);
+        self.mark_selected_seen(&app, &mut cards, now);
         gui::sync_attention(
             &self.inbox,
-            gui::attention_rows(&pending, &labels, &timeline, offset),
+            gui::inbox_rows(&pending, &cards, &labels, &timeline, offset),
         );
         self.notify_new_attention(&app, &pending);
 
-        let per_session = gui::pending_by_session(&pending);
         gui::sync_in_place(
             &self.sidebar,
-            gui::sidebar_rows(&sessions, &timeline, &per_session, now),
+            gui::card_rows(&filter_cards(&cards, &app.get_search())),
         );
+        self.show_detail(&app, &cards, &timeline);
         let counts = gui::status_counts(&sessions);
         app.set_total_sessions(i32::try_from(sessions.len()).unwrap_or(i32::MAX));
         app.set_count_active(counts.active);
@@ -335,6 +345,54 @@ impl Screen {
         };
         app.set_data_note(note.into());
         *self.labels.borrow_mut() = labels;
+    }
+
+    /// The user is looking at the selected session: whatever it finished is
+    /// no longer news. Only while Flowba has the focus.
+    fn mark_selected_seen(&self, app: &AppWindow, cards: &mut [SessionCard], now: i64) {
+        let selected = app.get_selected_session();
+        let focused = app
+            .window()
+            .with_winit_window(|w| w.has_focus())
+            .unwrap_or(true);
+        if !focused {
+            return;
+        }
+        for card in cards
+            .iter_mut()
+            .filter(|c| c.id.as_str() == selected.as_str() && c.need == Need::FinishedUnseen)
+        {
+            card.need = Need::Idle;
+            self.mark_seen(&selected, now);
+        }
+    }
+
+    /// Records that the user opened a session.
+    fn mark_seen(&self, session: &str, now: i64) {
+        let Ok(id) = SessionId::new(session) else {
+            return;
+        };
+        if let Err(e) = self.sessions.mark_seen(&id, now) {
+            *self.note.borrow_mut() = format!("could not mark as seen: {}", e.message());
+        }
+    }
+
+    /// The selected session's latest word, what its latest turn did and where
+    /// it runs.
+    fn show_detail(&self, app: &AppWindow, cards: &[SessionCard], timeline: &Timeline) {
+        let selected = app.get_selected_session();
+        let card = cards.iter().find(|c| c.id.as_str() == selected.as_str());
+        let activity = card
+            .map(|c| activity_text_es(&summarize_latest_turn(timeline, &c.id)))
+            .unwrap_or_default();
+        app.set_detail_message(
+            card.and_then(|c| c.last_message.clone())
+                .unwrap_or_default()
+                .into(),
+        );
+        app.set_detail_headline(card.map(|c| c.headline.clone()).unwrap_or_default().into());
+        app.set_detail_cwd(card.map(|c| c.cwd.clone()).unwrap_or_default().into());
+        app.set_detail_activity(activity.into());
     }
 
     /// Flashes the taskbar button when an item arrives while Flowba is in
@@ -497,10 +555,24 @@ fn main() -> Result<(), slint::PlatformError> {
                 if app.get_selected_session() != session_id {
                     app.set_continue_warning("".into());
                     app.set_delete_warning("".into());
+                    app.set_show_activity(false);
                 }
-                app.set_selected_session(session_id);
+                app.set_selected_session(session_id.clone());
+                screen.mark_seen(session_id.as_str(), screen.clock.now_millis());
             }
             screen.refresh(true);
+        }
+    });
+
+    app.on_search_changed({
+        let screen = screen.clone();
+        move |_| screen.refresh(false)
+    });
+    app.on_mark_seen({
+        let screen = screen.clone();
+        move |session_id| {
+            screen.mark_seen(session_id.as_str(), screen.clock.now_millis());
+            screen.refresh(false);
         }
     });
 
