@@ -8,4 +8,5 @@ pub mod observers;
 pub mod poller;
 pub mod ports;
 pub mod timeline;
+pub mod update;
 pub mod view;

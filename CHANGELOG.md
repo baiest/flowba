@@ -6,6 +6,24 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 
 ## [Unreleased]
 
+## [0.0.1-beta.3] - 2026-12-03
+
+### Added
+- **Automatic updates.** Flowba checks GitHub when it opens and every 6 hours.
+  When a newer version is out, **Actualizar** (update) downloads it, checks it
+  against the release's `SHA256SUMS.txt`, installs it and reopens Flowba;
+  history, settings and the Claude Code connection are kept (the hook is
+  refreshed on its own). Portable copies get a link to the download page.
+- **Configuración** (settings), from the gear at the bottom of the sidebar:
+  - *Conexiones*: Claude Code status, connect, update and disconnect.
+  - *Actualizaciones*: current version, "check now" and a switch to turn the
+    automatic check off.
+  - *Datos*: where the history is stored, with a button to open the folder.
+- Preferences are kept in `preferences.json` in Flowba's data folder.
+
+Updating from beta.2 or earlier is manual one last time: install beta.3 over
+it with the setup / `.dmg`.
+
 ## [0.0.1-beta.2] - 2026-12-03
 
 ### Added

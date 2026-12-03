@@ -2,8 +2,12 @@
 
 pub mod claude_settings;
 pub mod clock;
+pub mod desktop;
+pub mod github_releases;
 pub mod hook_setup;
 pub mod memory;
 pub mod paths;
+pub mod preferences;
 pub mod sqlite;
 pub mod terminal;
+pub mod updater;

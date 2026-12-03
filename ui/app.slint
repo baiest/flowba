@@ -100,7 +100,8 @@ global Icons {
     out property <string> folder: "M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z";
     out property <string> inbox: "M19 3H4.99c-1.11 0-1.98.89-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.11-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10z";
     out property <string> check-circle: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z";
-    out property <string> stacks: "M12 2 2 7l10 5 10-5-10-5zm0 13-7.5-3.75L2 12.5l10 5 10-5-2.5-1.25L12 15zm0 5-7.5-3.75L2 17.5l10 5 10-5-2.5-1.25L12 20z";
+    out property <string> settings: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z";
+    out property <string> stacks:"M12 2 2 7l10 5 10-5-10-5zm0 13-7.5-3.75L2 12.5l10 5 10-5-2.5-1.25L12 15zm0 5-7.5-3.75L2 17.5l10 5 10-5-2.5-1.25L12 20z";
 }
 
 // ---------- Primitives ----------
@@ -857,7 +858,15 @@ component HookBanner inherits Rectangle {
 component ConnectionFooter inherits Rectangle {
     in property <string> state;
     in property <string> version;
-    callback disconnect();
+    in property <bool> settings-open;
+    callback open-settings();
+
+    background: settings-open ? Theme.container-high : footer-touch.has-hover ? Theme.container : transparent;
+    animate background { duration: Theme.fast; }
+    footer-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open-settings(); }
+    }
 
     VerticalLayout {
         padding-left: 16px;
@@ -886,15 +895,14 @@ component ConnectionFooter inherits Rectangle {
                 horizontal-stretch: 1;
                 vertical-alignment: center;
             }
-            if root.state == "connected": Text {
-                text: "Desconectar";
-                color: off-touch.has-hover ? Theme.error : Theme.outline;
-                font-size: 11px;
-                vertical-alignment: center;
-                animate color { duration: Theme.fast; }
-                off-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.disconnect(); }
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    commands: Icons.settings;
+                    width: 16px;
+                    height: 16px;
+                    fill: root.settings-open || footer-touch.has-hover ? Theme.on-surface : Theme.outline;
+                    animate fill { duration: Theme.fast; }
                 }
             }
         }
@@ -903,6 +911,284 @@ component ConnectionFooter inherits Rectangle {
             color: Theme.outline;
             font-family: Theme.mono;
             font-size: 10px;
+        }
+    }
+}
+
+// ---------- Settings ----------
+
+component Toggle inherits Rectangle {
+    in property <bool> on;
+    callback toggled(bool);
+    width: 34px;
+    height: 18px;
+    border-radius: 9px;
+    background: on ? Theme.primary-container : Theme.container-highest;
+    border-width: 1px;
+    border-color: on ? Theme.primary.transparentize(0.4) : Theme.outline-variant;
+    animate background, border-color { duration: Theme.fast; }
+    Rectangle {
+        y: 2px;
+        x: root.on ? root.width - self.width - 2px : 2px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: root.on ? Theme.on-primary-container : Theme.outline;
+        animate x { duration: Theme.medium; easing: ease-in-out; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.on); }
+    }
+}
+
+component SettingsCard inherits Rectangle {
+    background: Theme.surface-low;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.outline-variant;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        @children
+    }
+}
+
+component SettingsTitle inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> status;
+    in property <string> status-label;
+    spacing: 8px;
+    Text {
+        text: root.title;
+        color: Theme.on-surface;
+        font-size: 14px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    if root.status-label != "": VerticalLayout {
+        alignment: center;
+        StatusDot { status: root.status; size: 7px; }
+    }
+    Text {
+        text: root.status-label;
+        color: Theme.on-surface-variant;
+        font-size: 12px;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+}
+
+component Hint inherits Text {
+    color: Theme.on-surface-variant;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+component SettingsView inherits VerticalLayout {
+    in property <string> hook-state;
+    in property <string> hook-detail;
+    in property <string> version;
+    in property <bool> check-updates;
+    in property <string> update-state;
+    in property <string> update-version;
+    in property <string> update-detail;
+    in property <bool> update-in-place;
+    in property <string> data-path;
+    callback close();
+    callback connect-hook();
+    callback disconnect-hook();
+    callback set-check-updates(bool);
+    callback check-now();
+    callback install-update();
+    callback open-data-folder();
+
+    padding: 24px;
+    spacing: 16px;
+
+    HorizontalLayout {
+        Text {
+            text: "Configuración";
+            color: Theme.on-surface;
+            font-size: 18px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        GhostButton {
+            text: "Volver al timeline";
+            clicked => { root.close(); }
+        }
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            spacing: 12px;
+
+            SectionLabel { text: "CONEXIONES"; }
+            SettingsCard {
+                SettingsTitle {
+                    title: "Claude Code";
+                    status: root.hook-state == "connected" ? "active" : root.hook-state == "error" ? "error" : "waiting";
+                    status-label: root.hook-state == "connected" ? "Conectado"
+                        : root.hook-state == "outdated" ? "Hook de otra versión"
+                        : root.hook-state == "error" ? "Error"
+                        : "Sin conectar";
+                }
+                Hint {
+                    text: "Flowba recibe los eventos de tus sesiones mediante hooks en ~/.claude/settings.json. Al conectar o desconectar se hace copia de seguridad y no se toca nada más.";
+                }
+                if root.hook-detail != "": Hint { text: root.hook-detail; color: Theme.on-surface; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    if root.hook-state != "connected": PrimaryButton {
+                        text: root.hook-state == "outdated" ? "Actualizar" : root.hook-state == "error" ? "Reintentar" : "Conectar";
+                        clicked => { root.connect-hook(); }
+                    }
+                    if root.hook-state == "connected" || root.hook-state == "outdated": GhostButton {
+                        text: "Desconectar";
+                        clicked => { root.disconnect-hook(); }
+                    }
+                }
+            }
+
+            SectionLabel { text: "ACTUALIZACIONES"; }
+            SettingsCard {
+                SettingsTitle {
+                    title: "Flowba " + root.version;
+                    status: root.update-state == "available" ? "waiting" : root.update-state == "error" ? "error" : "active";
+                    status-label: root.update-state == "available" ? "Versión " + root.update-version + " disponible"
+                        : root.update-state == "downloading" ? "Descargando " + root.update-version + "…"
+                        : root.update-state == "checking" ? "Buscando…"
+                        : root.update-state == "uptodate" ? "Estás al día"
+                        : root.update-state == "error" ? "No se pudo comprobar"
+                        : "";
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            on: root.check-updates;
+                            toggled(on) => { root.set-check-updates(on); }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: "Buscar actualizaciones automáticamente";
+                            color: Theme.on-surface;
+                            font-size: 12px;
+                            font-weight: 500;
+                        }
+                        Hint {
+                            text: "Consulta GitHub al abrir Flowba y cada 6 horas. Es la única conexión a internet de Flowba y no envía datos tuyos.";
+                        }
+                    }
+                }
+                if root.update-detail != "": Hint {
+                    text: root.update-detail;
+                    color: root.update-state == "error" ? Theme.error : Theme.on-surface;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    if root.update-state == "available": PrimaryButton {
+                        text: root.update-in-place ? "Actualizar ahora" : "Descargar";
+                        clicked => { root.install-update(); }
+                    }
+                    if root.update-state != "downloading" && root.update-state != "checking": GhostButton {
+                        text: "Buscar ahora";
+                        clicked => { root.check-now(); }
+                    }
+                }
+            }
+
+            SectionLabel { text: "DATOS"; }
+            SettingsCard {
+                SettingsTitle { title: "Historial"; status: ""; status-label: ""; }
+                Hint { text: "Se guarda solo en este equipo, en:"; }
+                DetailBox { label: ""; value: root.data-path; tone: Theme.on-surface-variant; }
+                HorizontalLayout {
+                    alignment: start;
+                    GhostButton {
+                        text: "Abrir carpeta";
+                        clicked => { root.open-data-folder(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Top of the timeline when a newer Flowba is out.
+component UpdateBanner inherits Rectangle {
+    in property <string> state;
+    in property <string> version;
+    in property <string> detail;
+    in property <float> progress;
+    in property <bool> in-place;
+    callback install();
+    callback later();
+
+    property <color> tone: state == "error" ? Theme.error : Theme.primary;
+    background: tone.transparentize(0.9);
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: tone.transparentize(0.6);
+
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 14px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            Text {
+                text: root.state == "downloading" ? "Descargando Flowba " + root.version + "…"
+                    : root.state == "error" ? "No se pudo actualizar a Flowba " + root.version
+                    : "Flowba " + root.version + " disponible";
+                color: Theme.on-surface;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.detail != "" ? root.detail
+                    : root.in-place ? "Se descarga, se comprueba su suma SHA-256 y Flowba se reinicia con la nueva versión. Tu historial se conserva."
+                    : "Esta copia de Flowba no se instaló con el instalador: descárgala desde la página de la versión.";
+                color: root.state == "error" ? Theme.error : Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if root.state == "downloading": Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.container-highest;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * max(0, min(1, root.progress));
+                    border-radius: 2px;
+                    background: Theme.primary;
+                    animate width { duration: Theme.medium; }
+                }
+            }
+        }
+        if root.state != "downloading": VerticalLayout {
+            alignment: center;
+            GhostButton {
+                text: "Más tarde";
+                clicked => { root.later(); }
+            }
+        }
+        if root.state != "downloading": VerticalLayout {
+            alignment: center;
+            PrimaryButton {
+                text: root.state == "error" ? "Reintentar" : root.in-place ? "Actualizar" : "Descargar";
+                clicked => { root.install(); }
+            }
         }
     }
 }
@@ -1057,6 +1343,18 @@ export component AppWindow inherits Window {
     in property <bool> launch-ok: true;
     // Non-empty: asks to confirm deleting the selected session.
     in-out property <string> delete-warning;
+    in-out property <bool> show-settings;
+    // "" | "checking" | "uptodate" | "available" | "downloading" | "error"
+    in property <string> update-state;
+    in property <string> update-version;
+    in property <string> update-detail;
+    // 0..1 while downloading.
+    in property <float> update-progress;
+    // false: portable copy, offer the download page instead.
+    in property <bool> update-in-place: true;
+    in-out property <bool> update-dismissed;
+    in property <bool> check-updates: true;
+    in property <string> data-path;
 
     callback select-session(string);
     // force: resume even if the session still looks open.
@@ -1068,6 +1366,10 @@ export component AppWindow inherits Window {
     callback new-session-no-project();
     // confirmed: false asks first, true deletes.
     callback delete-session(bool);
+    callback install-update();
+    callback check-updates-now();
+    callback set-check-updates(bool);
+    callback open-data-folder();
     callback connect-hook();
     callback disconnect-hook();
     callback set-filter(string);
@@ -1139,17 +1441,48 @@ export component AppWindow inherits Window {
                 ConnectionFooter {
                     state: root.hook-state;
                     version: root.version;
-                    disconnect => { root.disconnect-hook(); }
+                    settings-open: root.show-settings;
+                    open-settings => { root.show-settings = !root.show-settings; }
                 }
             }
         }
         Rectangle { width: 1px; background: Theme.outline-variant; }
 
-        // ---- Center: status strip + timeline ----
-        VerticalLayout {
+        // ---- Center: settings, or status strip + timeline ----
+        if root.show-settings: SettingsView {
+            horizontal-stretch: 1;
+            hook-state: root.hook-state;
+            hook-detail: root.hook-detail;
+            version: root.version;
+            check-updates: root.check-updates;
+            update-state: root.update-state;
+            update-version: root.update-version;
+            update-detail: root.update-detail;
+            update-in-place: root.update-in-place;
+            data-path: root.data-path;
+            close => { root.show-settings = false; }
+            connect-hook => { root.connect-hook(); }
+            disconnect-hook => { root.disconnect-hook(); }
+            set-check-updates(on) => { root.set-check-updates(on); }
+            check-now => { root.check-updates-now(); }
+            install-update => { root.install-update(); }
+            open-data-folder => { root.open-data-folder(); }
+        }
+
+        if !root.show-settings: VerticalLayout {
             horizontal-stretch: 1;
             padding: 24px;
             spacing: 16px;
+
+            if !root.update-dismissed && (root.update-state == "available" || root.update-state == "downloading" || (root.update-state == "error" && root.update-version != "")): UpdateBanner {
+                state: root.update-state;
+                version: root.update-version;
+                detail: root.update-detail;
+                progress: root.update-progress;
+                in-place: root.update-in-place;
+                install => { root.install-update(); }
+                later => { root.update-dismissed = true; }
+            }
 
             if root.hook-state != "connected": HookBanner {
                 state: root.hook-state;

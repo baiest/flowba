@@ -40,6 +40,22 @@ main ──●──●──●────────●──▶
    Something broken? Delete the draft (the tag can stay), fix it on `main` and
    repeat with `-beta.N+1`.
 
+If the macOS job fails with *"not acquired by Runner … capacity constraints"*,
+GitHub had no macOS machine free: re-run it with
+`gh run rerun <run-id> --failed` (the Windows files are kept).
+
+## Self-update
+Installed copies of Flowba (0.0.1-beta.3 and later) look for the newest
+**published** release on GitHub (`/repos/baiest/flowba/releases`, drafts are
+invisible) and offer it. Updating needs these assets with these exact names:
+the Windows `-setup.exe` and the macOS `.dmg` above, plus `SHA256SUMS.txt`;
+a file whose hash does not match is deleted and never run.
+
+To see the offer before cutting a new version, run a build with
+`FLOWBA_UPDATE_FROM=<older version>` (e.g. `0.0.1-beta.1`): Flowba then
+behaves as that version when checking. Copies that were not installed with the
+installer (portable zip, `cargo run`) only open the release page.
+
 ## Icons
 Installer icons are generated from `assets/flowba-icon.svg` with
 `python scripts/make_icons.py` (needs Pillow) and committed under
