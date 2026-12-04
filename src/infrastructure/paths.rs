@@ -16,6 +16,13 @@ pub fn data_dir(env: impl Fn(&str) -> Option<String>) -> PathBuf {
     platform_data_dir(&env).unwrap_or_else(|| PathBuf::from(".flowba"))
 }
 
+/// Log files (`flowba.log`, `claude.log`) and the crash marker.
+pub fn logs_dir(env: impl Fn(&str) -> Option<String>) -> PathBuf {
+    data_dir(env).join(LOGS_FOLDER)
+}
+
+pub const LOGS_FOLDER: &str = "logs";
+
 /// SQLite database path. `FLOWBA_DB` overrides the default inside [`data_dir`].
 pub fn db_path(env: impl Fn(&str) -> Option<String>) -> PathBuf {
     match non_empty(&env, "FLOWBA_DB") {

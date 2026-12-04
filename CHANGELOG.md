@@ -6,6 +6,19 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 
 ## [Unreleased]
 
+### Added
+- **Error log.** Flowba writes what it cannot show on screen to
+  `logs/flowba.log` in its data folder: every panic, on any thread, with its
+  source location and backtrace, and errors that used to be dropped (title
+  generation, renaming, inbox updates). Claude Code's own error output and
+  lines Flowba cannot read go to `logs/claude.log`. Both rotate at 1 MiB.
+- **Crash notice.** If the previous run ended without closing, a banner says so
+  and opens the log in one click. **Ajustes → Datos → Ver registro de
+  errores** opens it at any time.
+
+### Changed
+- `hook.log` entries use a readable local timestamp instead of milliseconds.
+
 ## [0.0.1-beta.4] - 2026-12-03
 
 ### Added

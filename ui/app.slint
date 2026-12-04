@@ -1099,6 +1099,56 @@ component HookBanner inherits Rectangle {
     }
 }
 
+// Top of the timeline when the previous run ended without closing.
+component CrashBanner inherits Rectangle {
+    callback open-log();
+    callback dismiss();
+
+    background: Theme.error.transparentize(0.9);
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.error.transparentize(0.6);
+
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Icon { commands: Icons.error; width: 20px; height: 20px; fill: Theme.error; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Text {
+                text: "Flowba se cerró inesperadamente la última vez";
+                color: Theme.on-surface;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            Text {
+                text: "Lo que pasó quedó en el registro de errores. Compártelo para poder repararlo.";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            PrimaryButton {
+                text: "Ver registro";
+                clicked => { root.open-log(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            GhostButton {
+                text: "Cerrar aviso";
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}
+
 component ConnectionFooter inherits Rectangle {
     in property <string> state;
     in property <string> version;
@@ -1427,6 +1477,7 @@ component SettingsView inherits VerticalLayout {
     callback check-now();
     callback install-update();
     callback open-data-folder();
+    callback open-error-log();
 
     padding: 24px;
     spacing: 16px;
@@ -1592,9 +1643,14 @@ component SettingsView inherits VerticalLayout {
                 DetailBox { label: ""; value: root.data-path; tone: Theme.on-surface-variant; }
                 HorizontalLayout {
                     alignment: start;
+                    spacing: 8px;
                     GhostButton {
                         text: "Abrir carpeta";
                         clicked => { root.open-data-folder(); }
+                    }
+                    GhostButton {
+                        text: "Ver registro de errores";
+                        clicked => { root.open-error-log(); }
                     }
                 }
             }
@@ -1882,6 +1938,8 @@ export component AppWindow inherits Window {
     in property <bool> check-updates: true;
     in property <bool> notify-finished: true;
     in property <string> data-path;
+    // The previous run ended without closing (crash or forced close).
+    in-out property <bool> crashed;
 
     callback select-session(string);
     callback search-changed(string);
@@ -1901,6 +1959,7 @@ export component AppWindow inherits Window {
     callback set-check-updates(bool);
     callback set-notify-finished(bool);
     callback open-data-folder();
+    callback open-error-log();
     callback connect-hook();
     callback disconnect-hook();
     callback set-filter(string);
@@ -2042,6 +2101,7 @@ export component AppWindow inherits Window {
             check-now => { root.check-updates-now(); }
             install-update => { root.install-update(); }
             open-data-folder => { root.open-data-folder(); }
+            open-error-log => { root.open-error-log(); }
         }
 
         if root.changes-open: ChangesView {
@@ -2063,6 +2123,11 @@ export component AppWindow inherits Window {
             horizontal-stretch: 1;
             padding: 24px;
             spacing: 16px;
+
+            if root.crashed: CrashBanner {
+                open-log => { root.open-error-log(); }
+                dismiss => { root.crashed = false; }
+            }
 
             if !root.update-dismissed && (root.update-state == "available" || root.update-state == "downloading" || (root.update-state == "error" && root.update-version != "")): UpdateBanner {
                 state: root.update-state;

@@ -1,5 +1,5 @@
-//! Hand-offs to the desktop: open a web page in the browser or a folder in
-//! the file manager.
+//! Hand-offs to the desktop: open a web page in the browser, a folder in
+//! the file manager, or a file in its usual app.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ pub enum DesktopError {
     /// Only `https://` pages are opened.
     NotHttps,
     MissingFolder(PathBuf),
+    MissingFile(PathBuf),
     /// The system could not start the opener.
     Open(String),
 }
@@ -19,6 +20,7 @@ impl fmt::Display for DesktopError {
         match self {
             Self::NotHttps => f.write_str("only https addresses are opened"),
             Self::MissingFolder(dir) => write!(f, "the folder does not exist: {}", dir.display()),
+            Self::MissingFile(file) => write!(f, "the file does not exist: {}", file.display()),
             Self::Open(e) => write!(f, "could not open it: {e}"),
         }
     }
@@ -40,6 +42,14 @@ pub fn open_folder(dir: &Path) -> Result<(), DesktopError> {
         return Err(DesktopError::MissingFolder(dir.to_path_buf()));
     }
     opener(dir.as_os_str())
+}
+
+/// Opens a file with the app the system associates with it.
+pub fn open_file(file: &Path) -> Result<(), DesktopError> {
+    if !file.is_file() {
+        return Err(DesktopError::MissingFile(file.to_path_buf()));
+    }
+    opener(file.as_os_str())
 }
 
 #[cfg(windows)]

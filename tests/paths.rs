@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use flowba::infrastructure::paths::{claude_settings_path, data_dir, db_path, no_project_dir};
+use flowba::infrastructure::paths::{
+    claude_settings_path, data_dir, db_path, logs_dir, no_project_dir,
+};
 
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     let map: HashMap<String, String> = pairs
@@ -27,6 +29,15 @@ fn explicit_overrides_win() {
 fn db_lives_in_the_data_dir_by_default() {
     let e = env(&[("FLOWBA_DATA_DIR", "/data/flowba")]);
     assert_eq!(db_path(&e), PathBuf::from("/data/flowba").join("flowba.db"));
+}
+
+#[test]
+fn logs_live_in_the_data_dir() {
+    let e = env(&[
+        ("FLOWBA_DATA_DIR", "/data/flowba"),
+        ("FLOWBA_DB", "/x/y.db"),
+    ]);
+    assert_eq!(logs_dir(&e), PathBuf::from("/data/flowba").join("logs"));
 }
 
 #[cfg(windows)]
