@@ -13,9 +13,11 @@ New-Item -ItemType Directory -Force $bin, $data | Out-Null
 # The stand-in for Claude Code, named like the real one.
 Copy-Item (Join-Path $Target "examples\fake_claude.exe") (Join-Path $bin "claude.exe")
 
-# "Sin proyecto" is a fixed folder in the user's home; make it a git repo
-# whose last commit has the file Claude will change.
-$project = Join-Path $env:USERPROFILE "Flowba\Sin proyecto"
+# "Sin proyecto" is a fixed folder in the user's home. The app gets a home of
+# its own inside $Work, so a real one is never touched; make that folder a git
+# repo whose last commit has the file Claude will change.
+$home_dir = Join-Path $Work "home"
+$project = Join-Path $home_dir "Flowba\Sin proyecto"
 New-Item -ItemType Directory -Force $project | Out-Null
 Set-Content -Path (Join-Path $project "demo.txt") -Value @("uno", "dos", "tres", "cuatro", "cinco", "seis")
 git -C $project init -q
@@ -29,6 +31,8 @@ $vars = @{
   FLOWBA_DB       = (Join-Path $data "flowba.db")
   FLOWBA_WORKDIR  = $project
   FLOWBA_PROJECT  = $project
+  USERPROFILE     = $home_dir
+  HOME            = $home_dir
   PATH            = "$bin;$env:PATH"
 }
 foreach ($k in $vars.Keys) {

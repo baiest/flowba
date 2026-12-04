@@ -1,19 +1,13 @@
 name: E2E
 
 # The real Flowba, driven like a person would (Appium + Windows UI
-# Automation), against a stand-in `claude`. It needs a real desktop, so it
-# runs here and never on a developer's machine. Not a required check.
+# Automation), against a stand-in `claude`. It needs a real desktop. Manual
+# only; not a required check.
 
 on:
+  # Only by hand (Actions > E2E > Run workflow): it takes ~9 minutes, so it is
+  # not run on every push. The usual way is locally, see e2e/README.md.
   workflow_dispatch:
-  push:
-    branches: ["feat/**"]
-    paths:
-      - "e2e/**"
-      - "examples/**"
-      - "ui/**"
-      - "src/**"
-      - ".github/workflows/e2e.yml"
 
 permissions:
   contents: read
