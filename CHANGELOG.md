@@ -34,7 +34,7 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   `.claude/worktrees/`, kept out of `git status`). Questions and reading need
   no branch. Parallel sessions never edit the same files, and **Continuar**
   picks the branch up again. The session stays listed under its project,
-  with a **⑂ branch** tag.
+  with a branch tag (fork icon and its name).
   **Eliminar rama** removes the folder and the branch in one click, and asks
   first when that would lose uncommitted files or commits not merged into any
   other branch. Deleting the session removes its branch too. Turn it off in the

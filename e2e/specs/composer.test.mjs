@@ -111,7 +111,7 @@ describe("Composer", () => {
   it("shows the branch Claude opens when it starts changing code", async () => {
     await app.say("abre una rama");
     await app.waitForPart("Trabajo en mi propia rama");
-    await app.waitFor("⑂ worktree-probar-rama");
+    await app.waitFor("Rama worktree-probar-rama");
     await app.waitFor("Eliminar rama");
   });
 
