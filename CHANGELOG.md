@@ -6,6 +6,12 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 
 ## [Unreleased]
 
+### Added
+- **Write while Claude works.** The message box stays open during a turn.
+  What you send waits above the box ("En cola") and goes, all together, as
+  soon as the turn ends. **Enviar ya** stops the turn so it goes now; the
+  cross takes a message out of the queue.
+
 ### Fixed
 - **A card and its session say the same thing.** A Claude Desktop plan no
   longer shows a step still under way after the turn ended (its app checks

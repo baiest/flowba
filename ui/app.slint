@@ -1132,7 +1132,13 @@ component PickerPill inherits Rectangle {
 // Shift+Enter starts a new line; long text wraps and the box grows up to
 // about eight lines, then scrolls.
 component Composer inherits VerticalLayout {
+    // A turn runs: what is written waits for it to end (see `queued`).
     in property <bool> busy;
+    // Messages waiting for the turn to end, oldest first.
+    in property <[string]> queued;
+    // Stop the turn so the queued messages go now.
+    callback send-now();
+    callback unqueue(int);
     // What the empty box says; where the message goes.
     in property <string> placeholder;
     // Claude Code's names: "default" (manual) | "acceptEdits" | "plan" | "auto"
@@ -1207,7 +1213,7 @@ component Composer inherits VerticalLayout {
         root.open-picker = root.open-picker == picker ? "" : picker;
     }
     function submit() {
-        if (input.text != "" && !root.busy) {
+        if (input.text != "") {
             root.send(input.text);
             input.text = "";
             flick.content-y = 0;
@@ -1217,6 +1223,49 @@ component Composer inherits VerticalLayout {
     // As tall as its content: over the cards nothing else stretches.
     vertical-stretch: 0;
     spacing: 6px;
+
+    // What waits for the turn to end; "Enviar ya" stops it so they go now.
+    for text[i] in root.queued: Rectangle {
+        border-radius: 10px;
+        background: Theme.surface-low;
+        border-width: 1px;
+        border-color: Theme.outline-variant;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 6px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 8px;
+            Text {
+                text: "En cola";
+                color: Theme.tertiary;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                text: text;
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if i == 0: VerticalLayout {
+                alignment: center;
+                GhostButton {
+                    text: "Enviar ya";
+                    clicked => { root.send-now(); }
+                }
+            }
+            IconButton {
+                icon: Icons.close;
+                label: "Quitar de la cola";
+                ghost: true;
+                clicked => { root.unqueue(i); }
+            }
+        }
+    }
 
     // The open picker's choices, above the box on its right.
     if root.open-picker != "": HorizontalLayout {
@@ -1270,7 +1319,6 @@ component Composer inherits VerticalLayout {
                             font-size: 13px;
                             single-line: false;
                             wrap: word-wrap;
-                            enabled: !root.busy;
                             key-pressed(event) => {
                                 if (event.text == Key.Return && !event.modifiers.shift) {
                                     root.submit();
@@ -1290,25 +1338,32 @@ component Composer inherits VerticalLayout {
                     }
                     if input.text == "": Text {
                         width: parent.width;
-                        text: root.busy ? "Claude está trabajando…" : root.placeholder;
+                        text: root.busy ? "Claude está trabajando · lo que escribas se envía al terminar" : root.placeholder;
                         color: Theme.outline;
                         font-size: 13px;
                         overflow: elide;
                     }
                 }
             }
-            VerticalLayout {
+            HorizontalLayout {
                 alignment: end;
-                if root.busy: IconButton {
-                    icon: Icons.stop;
-                    label: "Interrumpir";
-                    danger: true;
-                    clicked => { root.stop(); }
+                spacing: 6px;
+                if root.busy: VerticalLayout {
+                    alignment: end;
+                    IconButton {
+                        icon: Icons.stop;
+                        label: "Interrumpir";
+                        danger: true;
+                        clicked => { root.stop(); }
+                    }
                 }
-                if !root.busy: IconButton {
-                    icon: Icons.send;
-                    label: "Enviar";
-                    clicked => { root.submit(); }
+                if !root.busy || input.text != "": VerticalLayout {
+                    alignment: end;
+                    IconButton {
+                        icon: Icons.send;
+                        label: root.busy ? "Poner en cola" : "Enviar";
+                        clicked => { root.submit(); }
+                    }
                 }
             }
         }
@@ -2585,6 +2640,10 @@ export component AppWindow inherits Window {
     in property <string> live-permission-agent;
     in property <int> live-queued;
     in property <[SubagentRow]> subagents;
+    // Messages written while the selected session's turn runs.
+    in property <[string]> live-messages;
+    callback send-queued-now();
+    callback unqueue(int);
     // The selected session's own branch ("" when it works in the project folder).
     in property <string> detail-branch;
     // What removing that branch would lose; asks before doing it.
@@ -3434,6 +3493,9 @@ export component AppWindow inherits Window {
             // folder's cards: starts a new session there with the message.
             if root.live || root.selected-session != "" || root.compose-folder != "": Composer {
                 busy: root.live && root.live-busy;
+                queued: root.selected-session != "" ? root.live-messages : [];
+                send-now => { root.send-queued-now(); }
+                unqueue(i) => { root.unqueue(i); }
                 default-model-label: root.claude-model-label;
                 default-effort-label: root.claude-effort-label;
                 placeholder: root.selected-session != ""

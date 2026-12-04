@@ -542,6 +542,11 @@ pub fn claude_default_labels(settings: Option<&serde_json::Value>) -> (String, S
     )
 }
 
+/// "Enviar ya" or "Interrumpir" could not stop the turn.
+pub fn es_interrupt_failed(e: &HostError) -> String {
+    format!("No se pudo interrumpir: {}", es_host_error(e))
+}
+
 /// The launch note after moving the data out of AppData, and whether it is
 /// good news. `None` when nothing was moved.
 pub fn es_data_move(moved: &DataMove) -> Option<(String, bool)> {

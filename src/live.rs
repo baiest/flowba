@@ -64,6 +64,24 @@ pub struct Pumped {
     pub plans: Vec<PlanNews>,
 }
 
+/// What became of a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    Now,
+    /// A turn was running: it goes when the turn ends.
+    Queued,
+}
+
+/// Writes a message to the process: a new turn begins.
+fn deliver(entry: &mut Entry, plans: &mut Vec<PlanNews>, text: &str) -> Result<(), HostError> {
+    entry.control.send(text)?;
+    entry.state.begin_turn();
+    if let Some(session) = &entry.state.session {
+        plans.push(PlanNews::NewRequest(session.clone()));
+    }
+    Ok(())
+}
+
 /// What the detail view needs to know about a live session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveView {
@@ -78,6 +96,8 @@ pub struct LiveView {
     /// Requests waiting behind the one shown.
     pub queued_permissions: usize,
     pub subagents: Vec<Subagent>,
+    /// Messages waiting for the turn to end.
+    pub queued: Vec<String>,
     pub options: SessionOptions,
 }
 
@@ -276,6 +296,13 @@ impl LiveSessions {
                 }
                 entry.state.apply(&event);
             }
+            // The turn is over: what was written meanwhile goes now.
+            if let Some(text) = entry.state.take_queued()
+                && let Err(e) = deliver(entry, &mut plans, &text)
+            {
+                crate::log_error(format!("cannot send the queued messages: {e:?}"));
+                entry.state.queue(&text);
+            }
         }
         Pumped {
             named,
@@ -307,24 +334,39 @@ impl LiveSessions {
             permission: entry.state.permission().cloned(),
             queued_permissions: entry.state.permissions.len().saturating_sub(1),
             subagents: entry.state.subagents.clone(),
+            queued: entry.state.queued.clone(),
             options: entry.options.clone(),
         })
     }
 
-    pub fn send(&self, selected: &str, text: &str) -> Result<(), HostError> {
+    /// Sends a message, or keeps it for the end of the turn while one runs.
+    pub fn send(&self, selected: &str, text: &str) -> Result<Sent, HostError> {
         let mut entries = self.entries.borrow_mut();
         let entry = entries
             .iter_mut()
             .find(|e| e.is(selected))
             .ok_or(HostError::Closed)?;
-        entry.control.send(text)?;
-        entry.state.begin_turn();
-        if let Some(session) = &entry.state.session {
-            self.plans
-                .borrow_mut()
-                .push(PlanNews::NewRequest(session.clone()));
+        if entry.state.busy {
+            entry.state.queue(text);
+            return Ok(Sent::Queued);
         }
-        Ok(())
+        deliver(entry, &mut self.plans.borrow_mut(), text)?;
+        Ok(Sent::Now)
+    }
+
+    /// "Enviar ya": stops the turn; the queued messages go as soon as it
+    /// has stopped.
+    pub fn send_queued_now(&self, selected: &str) -> Result<(), HostError> {
+        self.interrupt(selected)
+    }
+
+    /// Drops one queued message.
+    pub fn unqueue(&self, selected: &str, index: usize) -> bool {
+        self.entries
+            .borrow_mut()
+            .iter_mut()
+            .find(|e| e.is(selected))
+            .is_some_and(|e| e.state.unqueue(index))
     }
 
     pub fn interrupt(&self, selected: &str) -> Result<(), HostError> {
@@ -474,6 +516,111 @@ mod tests {
             mode: "plan".into(),
             ..SessionOptions::default()
         }
+    }
+
+    /// A host whose one session records what it is sent and takes events
+    /// from the test.
+    struct FakeHost {
+        sent: Arc<std::sync::Mutex<Vec<String>>>,
+        events: std::sync::Mutex<Option<std::sync::mpsc::Receiver<AgentEvent>>>,
+    }
+
+    struct FakeControl(Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl AgentControl for FakeControl {
+        fn send(&mut self, text: &str) -> Result<(), HostError> {
+            self.0.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+        fn answer_permission(
+            &mut self,
+            _: &str,
+            _: PermissionAnswer,
+            _: &str,
+            _: &str,
+        ) -> Result<(), HostError> {
+            Ok(())
+        }
+        fn interrupt(&mut self) -> Result<(), HostError> {
+            self.0.lock().unwrap().push("<interrupt>".into());
+            Ok(())
+        }
+        fn set_permission_mode(&mut self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        fn set_model(&mut self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        fn set_effort(&mut self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        fn stop(&mut self) {}
+    }
+
+    impl AgentHost for FakeHost {
+        fn start(
+            &self,
+            _: &Path,
+            _: Option<&SessionId>,
+            _: &SessionOptions,
+            _: bool,
+        ) -> Result<AgentHandle, HostError> {
+            Ok(AgentHandle {
+                control: Box::new(FakeControl(self.sent.clone())),
+                events: self
+                    .events
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .ok_or(HostError::Closed)?,
+            })
+        }
+    }
+
+    #[test]
+    fn messages_written_during_a_turn_wait_for_it_and_go_together() {
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let host = FakeHost {
+            sent: sent.clone(),
+            events: std::sync::Mutex::new(Some(rx)),
+        };
+        let live = LiveSessions::new(Arc::new(host), Arc::new(InMemorySessionStore::default()));
+        let key = live
+            .start(Path::new("."), SessionOptions::default(), false)
+            .unwrap();
+
+        assert_eq!(live.send(&key, "uno").unwrap(), Sent::Now);
+        assert_eq!(live.send(&key, "dos").unwrap(), Sent::Queued);
+        assert_eq!(live.send(&key, "tres").unwrap(), Sent::Queued);
+        assert_eq!(live.send(&key, "cuatro").unwrap(), Sent::Queued);
+        assert!(live.unqueue(&key, 2), "drops \"cuatro\"");
+        assert!(!live.unqueue(&key, 5));
+        assert_eq!(live.view(&key).unwrap().queued, ["dos", "tres"]);
+        live.pump();
+        assert_eq!(*sent.lock().unwrap(), ["uno"], "the turn still runs");
+
+        // "Enviar ya" stops the turn; once it has stopped, the queue goes.
+        live.send_queued_now(&key).unwrap();
+        tx.send(AgentEvent::TurnEnded {
+            ok: false,
+            interrupted: true,
+        })
+        .unwrap();
+        live.pump();
+        assert_eq!(
+            *sent.lock().unwrap(),
+            [
+                "uno",
+                "<interrupt>",
+                "dos
+
+tres"
+            ]
+        );
+        let view = live.view(&key).unwrap();
+        assert!(view.queued.is_empty());
+        assert!(view.busy, "the queued messages started a new turn");
     }
 
     #[test]
