@@ -34,7 +34,8 @@ alone. Claude Code sessions you start **from then on** appear in the timeline.
 - **macOS:** in Flowba click **Desconectar** (*Disconnect*, bottom left), then
   move the app to the Trash.
 
-Your history stays in `%LOCALAPPDATA%\Flowba` (Windows) or
+Your history stays in `%USERPROFILE%\.flowba` (Windows; versions before
+0.0.1-beta.5 used `%LOCALAPPDATA%\Flowba`) or
 `~/Library/Application Support/Flowba` (macOS); delete it if you don't want it.
 
 ## Verify the download
