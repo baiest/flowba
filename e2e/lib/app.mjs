@@ -1,6 +1,7 @@
 // Helpers to drive the real Flowba like a person would: find things by the
 // name a screen reader would read, click them, type, read the screen.
 import { remote } from "webdriverio";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -69,14 +70,22 @@ export class Flowba {
   async say(text) {
     const box = await this.waitFor("Mensaje");
     await box.click();
-    await box.setValue(text);
+    await box.addValue(text);
     await this.click("Enviar");
   }
 
+  /** The whole screen. The window's own screenshot comes out blank for GPU-drawn apps. */
   async shot(label) {
     this.shots += 1;
     const file = join(OUT, `${String(this.shots).padStart(2, "0")}-${label}.png`);
-    await this.driver.saveScreenshot(file);
+    const script = `
+      Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+      $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+      $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+      $g = [System.Drawing.Graphics]::FromImage($bmp)
+      $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+      $bmp.Save('${file}', [System.Drawing.Imaging.ImageFormat]::Png)`;
+    execFileSync("powershell", ["-NoProfile", "-Command", script]);
     return file;
   }
 
