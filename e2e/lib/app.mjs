@@ -20,8 +20,11 @@ export async function launch() {
       "appium:app": app,
     },
   });
-  // The CI desktop is small; the app needs the room.
-  await driver.maximizeWindow().catch(() => {});
+  // winit also creates a hidden helper window; work in the one titled Flowba.
+  for (const handle of await driver.getWindowHandles()) {
+    await driver.switchToWindow(handle);
+    if ((await driver.getTitle()).startsWith("Flowba")) break;
+  }
   return new Flowba(driver);
 }
 
