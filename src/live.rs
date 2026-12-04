@@ -321,6 +321,43 @@ impl LiveSessions {
         Ok(entry.options.clone())
     }
 
+    /// The options a session Flowba does not run will start with: its own
+    /// stored ones, else `defaults` (also for a session not started yet).
+    pub fn idle_options(
+        &self,
+        session: Option<&SessionId>,
+        defaults: SessionOptions,
+    ) -> SessionOptions {
+        session
+            .and_then(|s| self.store.options(s).ok().flatten())
+            .unwrap_or(defaults)
+            .sanitized()
+    }
+
+    /// Changes an option of a session Flowba does not run (`None`: the next
+    /// new one), for when it starts. Returns the options it will start with.
+    pub fn set_idle_option(
+        &self,
+        session: Option<&SessionId>,
+        defaults: SessionOptions,
+        kind: OptionKind,
+        value: &str,
+    ) -> Result<SessionOptions, HostError> {
+        if !kind.allowed().contains(&value) {
+            return Err(HostError::InvalidOption(value.to_string()));
+        }
+        let mut options = self.idle_options(session, defaults);
+        match kind {
+            OptionKind::Mode => options.mode = value.to_string(),
+            OptionKind::Model => options.model = value.to_string(),
+            OptionKind::Effort => options.effort = value.to_string(),
+        }
+        if let Some(session) = session {
+            self.remember(session, &options);
+        }
+        Ok(options)
+    }
+
     pub fn answer(&self, selected: &str, answer: PermissionAnswer) -> Result<(), HostError> {
         let mut entries = self.entries.borrow_mut();
         let entry = entries
@@ -351,5 +388,66 @@ impl LiveSessions {
         for mut entry in self.entries.borrow_mut().drain(..) {
             entry.control.stop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flowba::application::ports::AgentHandle;
+    use flowba::infrastructure::memory::InMemorySessionStore;
+
+    struct NoHost;
+
+    impl AgentHost for NoHost {
+        fn start(
+            &self,
+            _: &Path,
+            _: Option<&SessionId>,
+            _: &SessionOptions,
+            _: bool,
+        ) -> Result<AgentHandle, HostError> {
+            Err(HostError::Closed)
+        }
+    }
+
+    fn live() -> LiveSessions {
+        LiveSessions::new(Arc::new(NoHost), Arc::new(InMemorySessionStore::default()))
+    }
+
+    fn defaults() -> SessionOptions {
+        SessionOptions {
+            mode: "plan".into(),
+            ..SessionOptions::default()
+        }
+    }
+
+    #[test]
+    fn a_session_not_running_keeps_its_choice_for_when_it_starts() {
+        let live = live();
+        let id = SessionId::new("s1").unwrap();
+        assert_eq!(live.idle_options(Some(&id), defaults()).mode, "plan");
+
+        let options = live
+            .set_idle_option(Some(&id), defaults(), OptionKind::Model, "haiku")
+            .unwrap();
+        assert_eq!(
+            (options.mode.as_str(), options.model.as_str()),
+            ("plan", "haiku")
+        );
+        assert_eq!(live.idle_options(Some(&id), defaults()).model, "haiku");
+    }
+
+    #[test]
+    fn a_session_not_started_yet_only_changes_the_defaults_returned() {
+        let live = live();
+        let options = live
+            .set_idle_option(None, defaults(), OptionKind::Effort, "high")
+            .unwrap();
+        assert_eq!(options.effort, "high");
+        assert!(
+            live.set_idle_option(None, defaults(), OptionKind::Mode, "bypassPermissions")
+                .is_err()
+        );
     }
 }

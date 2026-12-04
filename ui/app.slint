@@ -993,6 +993,8 @@ component PickerPill inherits Rectangle {
 // about eight lines, then scrolls.
 component Composer inherits Rectangle {
     in property <bool> busy;
+    // What the empty box says; where the message goes.
+    in property <string> placeholder;
     // Claude Code's names: "default" (manual) | "acceptEdits" | "plan" | "auto"
     in property <string> mode;
     // "" (Claude's default) | "fable" | "opus" | "sonnet" | "haiku"
@@ -1136,7 +1138,7 @@ component Composer inherits Rectangle {
             if input.text == "": Text {
                 x: 12px;
                 y: 0px;
-                text: root.busy ? "Claude está trabajando…" : "Escríbele a Claude (Shift+Enter: nueva línea)";
+                text: root.busy ? "Claude está trabajando…" : root.placeholder;
                 color: Theme.outline;
                 font-size: 13px;
             }
@@ -3263,8 +3265,13 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.live: Composer {
-                busy: root.live-busy;
+            // In a session: writes to it (reopening it if needed). Over a
+            // folder's cards: starts a new session there with the message.
+            if root.live || root.selected-session != "" || root.selected-folder != "": Composer {
+                busy: root.live && root.live-busy;
+                placeholder: root.selected-session != ""
+                    ? (root.live ? "Escríbele a Claude (Shift+Enter: nueva línea)" : "Escríbele para continuar esta sesión")
+                    : "Escribe para empezar una sesión nueva en " + root.folder-title;
                 mode: root.live-mode;
                 model: root.live-model;
                 effort: root.live-effort;

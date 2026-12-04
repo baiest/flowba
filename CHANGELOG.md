@@ -42,6 +42,11 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   work as before.
 
 ### Changed
+- **Write from anywhere.** The message box is always there. Over a folder's
+  cards it starts a new session in that folder with what you wrote; inside a
+  session Flowba is not running, it reopens the session and sends it (asking
+  first if the session still looks open elsewhere). The pickers there choose
+  how it will start.
 - **Session names say what the session is about.** Claude names each session
   like a task ("Reducir tiempos del pipeline y release") instead of showing the
   first message cut at 60 characters. It is now on by default (turn it off in

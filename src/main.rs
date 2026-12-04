@@ -167,6 +167,10 @@ struct Screen {
     titles: RefCell<TitleRefresher>,
     /// Requests for the thread that asks Claude Code for session names.
     title_requests: Sender<(SessionId, TitleRequest)>,
+    /// A message written to a session Flowba was not running: (session,
+    /// text), sent once it is reopened (after "Continuar igual" if it seemed
+    /// open elsewhere).
+    pending_message: RefCell<Option<(String, String)>>,
 }
 
 impl Screen {
@@ -257,7 +261,20 @@ impl Screen {
         {
             Ok(()) => {
                 app.set_show_activity(false);
-                show_launch(&app, "Sesión reabierta. Escribe tu mensaje.".into(), true);
+                let pending = self.pending_message.borrow_mut().take();
+                match pending.filter(|(session, _)| session == id.as_str()) {
+                    Some((_, text)) => match self.live.send(id.as_str(), &text) {
+                        Ok(()) => show_launch(&app, "Sesión reabierta.".into(), true),
+                        Err(e) => show_launch(
+                            &app,
+                            format!("No se pudo enviar: {}", gui::es_host_error(&e)),
+                            false,
+                        ),
+                    },
+                    None => {
+                        show_launch(&app, "Sesión reabierta. Escribe tu mensaje.".into(), true);
+                    }
+                }
                 self.refresh(true);
             }
             Err(e) => show_launch(
@@ -504,13 +521,49 @@ impl Screen {
         show_launch(&app, note, ok);
     }
 
+    /// The message box: to the session being looked at (reopening it if
+    /// Flowba does not run it), or, over a folder's cards, to a new session
+    /// in that folder.
+    fn write(&self, text: &str) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let selected = app.get_selected_session().to_string();
+        if selected.is_empty() {
+            let folder = PathBuf::from(app.get_selected_folder().as_str());
+            if folder.as_os_str().is_empty() {
+                return;
+            }
+            // The scratch folder: nothing there to keep apart.
+            let scratch = no_project_dir(system_env).is_some_and(|d| d == folder);
+            self.start_session(&folder, !scratch, Some(text));
+        } else if self.live.runs(&selected) {
+            if let Err(e) = self.live.send(&selected, text) {
+                show_launch(
+                    &app,
+                    format!("No se pudo enviar: {}", gui::es_host_error(&e)),
+                    false,
+                );
+            }
+            self.refresh(false);
+        } else {
+            *self.pending_message.borrow_mut() = Some((selected, text.to_string()));
+            self.continue_session(false);
+        }
+    }
+
     /// "+" on a project: a new Claude Code session in its folder.
     fn new_session(&self, cwd: &Path) {
-        self.start_session(cwd, true);
+        self.start_session(cwd, true, None);
     }
 
     /// `isolate`: may get its own worktree (never for the scratch folder).
-    fn start_session(&self, cwd: &Path, isolate: bool) {
+    /// `first`: a message to send at once (written over the folder's cards).
+    fn start_session(&self, cwd: &Path, isolate: bool, first: Option<&str>) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -531,20 +584,33 @@ impl Screen {
                 app.set_worktree_warning("".into());
                 app.set_show_activity(false);
                 app.set_renaming(false);
-                app.set_selected_session(key.into());
+                app.set_selected_session(key.as_str().into());
                 let branch_note = if isolate {
                     " Cuando empiece a cambiar código, Claude abrirá su propia rama."
                 } else {
                     ""
                 };
-                show_launch(
-                    &app,
-                    format!(
-                        "Sesión nueva en {}. Escribe tu primer mensaje.{branch_note}",
-                        cwd.display()
+                let sent = first.map(|text| self.live.send(&key, text));
+                match sent {
+                    Some(Err(e)) => show_launch(
+                        &app,
+                        format!("No se pudo enviar: {}", gui::es_host_error(&e)),
+                        false,
                     ),
-                    true,
-                );
+                    Some(Ok(())) => show_launch(
+                        &app,
+                        format!("Sesión nueva en {}.{branch_note}", cwd.display()),
+                        true,
+                    ),
+                    None => show_launch(
+                        &app,
+                        format!(
+                            "Sesión nueva en {}. Escribe tu primer mensaje.{branch_note}",
+                            cwd.display()
+                        ),
+                        true,
+                    ),
+                }
                 self.refresh(true);
             }
             Err(e) => show_launch(
@@ -666,7 +732,7 @@ impl Screen {
             return;
         }
         // A scratch folder: nothing there to keep apart.
-        self.start_session(&dir, false);
+        self.start_session(&dir, false, None);
     }
 
     /// "Eliminar": asks first, then forgets the selected session in the
@@ -926,6 +992,14 @@ impl Screen {
         let view = self.live.view(selected);
         app.set_live(view.is_some());
         let Some(view) = view else {
+            // The box still writes here: show what it will start with.
+            let defaults = Preferences::load(&self.prefs_path).session_defaults();
+            let options = self
+                .live
+                .idle_options(SessionId::new(selected).ok().as_ref(), defaults);
+            app.set_live_mode(options.mode.as_str().into());
+            app.set_live_model(options.model.as_str().into());
+            app.set_live_effort(options.effort.as_str().into());
             app.set_draft(false);
             app.set_live_busy(false);
             app.set_live_permission("".into());
@@ -1225,6 +1299,7 @@ fn main() -> Result<(), slint::PlatformError> {
             SystemClock.now_millis() - STARTUP_LOOKBACK_MS,
         )),
         title_requests,
+        pending_message: RefCell::default(),
     });
     app.set_version(flowba::VERSION.into());
     app.set_check_updates(screen.updates.checks_enabled());
@@ -1264,20 +1339,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     app.on_send_message({
         let screen = screen.clone();
-        move |text| {
-            let Some(app) = screen.app.upgrade() else {
-                return;
-            };
-            let selected = app.get_selected_session();
-            if let Err(e) = screen.live.send(selected.as_str(), text.trim()) {
-                show_launch(
-                    &app,
-                    format!("No se pudo enviar: {}", gui::es_host_error(&e)),
-                    false,
-                );
-            }
-            screen.refresh(false);
-        }
+        move |text| screen.write(text.as_str())
     });
     app.on_answer_permission({
         let screen = screen.clone();
@@ -1341,10 +1403,18 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(kind) = live::OptionKind::parse(kind.as_str()) else {
                 return;
             };
-            match screen
-                .live
-                .set_option(app.get_selected_session().as_str(), kind, value.as_str())
-            {
+            let selected = app.get_selected_session().to_string();
+            let changed = if screen.live.runs(&selected) {
+                screen.live.set_option(&selected, kind, value.as_str())
+            } else {
+                // Not running (or not started): for when it starts.
+                let defaults = Preferences::load(&screen.prefs_path).session_defaults();
+                let session = SessionId::new(selected).ok();
+                screen
+                    .live
+                    .set_idle_option(session.as_ref(), defaults, kind, value.as_str())
+            };
+            match changed {
                 // The last choice becomes the default for new sessions.
                 Ok(options) => {
                     let mut prefs = Preferences::load(&screen.prefs_path);
@@ -1523,7 +1593,14 @@ fn main() -> Result<(), slint::PlatformError> {
 
     app.on_continue_session({
         let screen = screen.clone();
-        move |force| screen.continue_session(force)
+        move |force| {
+            // "Continuar" by itself carries no message; "Continuar igual"
+            // keeps the one that was written.
+            if !force {
+                screen.pending_message.borrow_mut().take();
+            }
+            screen.continue_session(force)
+        }
     });
     app.on_open_changes({
         let screen = screen.clone();

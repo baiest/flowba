@@ -32,6 +32,16 @@ describe("Overview", () => {
     await app.waitFor("Nueva sesión en esta carpeta");
   });
 
+  it("writing over a folder's cards starts a session there", async () => {
+    const box = await app.waitFor("Mensaje");
+    await app.driver.executeScript("windows: setValue", [box, "otra tarea"]);
+    await app.click("Enviar");
+    await app.waitFor("Volver a las sesiones");
+    await app.waitForPart("Hola desde el Claude falso");
+    await app.click("Volver a las sesiones");
+    await app.waitFor("Nueva sesión en esta carpeta");
+  });
+
   it("a card opens its session", async () => {
     // Each card is a button "Abrir sesión <title>".
     const card = await app.driver.$(`//*[contains(@Name,"Abrir sesión")]`);
