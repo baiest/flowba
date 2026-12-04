@@ -210,3 +210,39 @@ fn different_sessions_never_share_keys() {
     let b = normalize(&pre_bash("s2", "toolu_1", "ls"), NOW).unwrap();
     assert_ne!(a.dedupe_key, b.dedupe_key);
 }
+
+#[test]
+fn permission_questions_fit_one_short_line() {
+    use flowba::application::normalize::{PROMPT_MAX_CHARS, short_action, short_prompt};
+    use serde_json::json;
+
+    assert_eq!(
+        short_prompt("Bash", &json!({"command": "cargo test --locked"})),
+        "Ejecutar cargo test --locked"
+    );
+    // Only the first line, and the rest is marked as cut.
+    assert_eq!(
+        short_prompt("Bash", &json!({"command": "cd app\nnpm install\nnpm test"})),
+        "Ejecutar cd app …"
+    );
+    let long = short_prompt("PowerShell", &json!({"command": "x".repeat(300)}));
+    assert!(long.chars().count() <= PROMPT_MAX_CHARS + 1, "{long}");
+    // File names without their folder.
+    assert_eq!(
+        short_prompt("Edit", &json!({"file_path": r"C:\dev\app\src\main.rs"})),
+        "Editar main.rs"
+    );
+    assert_eq!(
+        short_prompt("Write", &json!({"file_path": "/home/me/app/notes.md"})),
+        "Escribir notes.md"
+    );
+    assert_eq!(
+        short_prompt("WebFetch", &json!({"url": "https://docs.rs/slint/latest"})),
+        "Abrir docs.rs"
+    );
+    assert_eq!(
+        short_prompt("mcp__github__create_issue", &json!({})),
+        "Usar MCP github · create issue"
+    );
+    assert_eq!(short_action("Bash", Some("ls"), None, None), "Ejecutar ls");
+}

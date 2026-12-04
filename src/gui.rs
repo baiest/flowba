@@ -20,7 +20,7 @@ use flowba::infrastructure::terminal::{ClaudeLaunch, LaunchError, claude_command
 use flowba::infrastructure::updater::StartUpdateError;
 use slint::{Model, VecModel};
 
-use crate::{AttentionRow, ChangeFile, DiffRow, SidebarRow, SubagentRow, TimelineRow};
+use crate::{AttentionRow, ChangeFile, DiffRow, FolderRow, SidebarRow, SubagentRow, TimelineRow};
 use flowba::application::changes::{ChangeKind, ChangesError, FileChange, LineKind};
 use flowba::application::live::{Subagent, SubagentStatus};
 
@@ -142,45 +142,53 @@ pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
             headline: c.headline.as_str().into(),
             ago: c.ago.as_str().into(),
             status: c.status.as_str().into(),
-            header: false,
-            folded: false,
             need: c.need.as_ui().into(),
             activity: c.activity.as_ui().into(),
             label: c.activity.label_es().into(),
             session_id: c.id.as_str().into(),
             pending: i32::try_from(c.pending).unwrap_or(i32::MAX),
             cwd: c.cwd.as_str().into(),
+            branch: c.branch.clone().unwrap_or_default().into(),
         })
         .collect()
 }
 
-/// The sidebar list grouped by folder, like a file tree: a heading, then that
-/// folder's sessions. Groups keep the order of their most urgent session.
-pub fn grouped_rows(cards: &[SessionCard], folded: &HashSet<String>) -> Vec<SidebarRow> {
-    let mut order: Vec<&str> = Vec::new();
+/// The sidebar: one row per folder, in the order of its most urgent session.
+pub fn folder_rows(cards: &[SessionCard]) -> Vec<FolderRow> {
+    let mut out: Vec<FolderRow> = Vec::new();
     for c in cards {
-        if !order.contains(&c.group.as_str()) {
-            order.push(c.group.as_str());
+        let i = match out.iter().position(|f| f.cwd.as_str() == c.group) {
+            Some(i) => i,
+            None => {
+                out.push(FolderRow {
+                    title: c.project.as_str().into(),
+                    cwd: c.group.as_str().into(),
+                    ..Default::default()
+                });
+                out.len() - 1
+            }
+        };
+        let folder = &mut out[i];
+        folder.count += 1;
+        folder.pending += i32::try_from(c.pending).unwrap_or(i32::MAX);
+        if c.status.as_str() == "active" {
+            folder.active += 1;
         }
-    }
-    let mut out = Vec::new();
-    for cwd in order {
-        let group: Vec<SessionCard> = cards.iter().filter(|c| c.group == cwd).cloned().collect();
-        let rows = card_rows(&group);
-        let is_folded = folded.contains(cwd);
-        out.push(SidebarRow {
-            header: true,
-            folded: is_folded,
-            cwd: cwd.into(),
-            title: group[0].project.as_str().into(),
-            ago: group.len().to_string().into(),
-            ..Default::default()
-        });
-        if !is_folded {
-            out.extend(rows);
+        if c.branch.is_some() {
+            folder.branches += 1;
         }
     }
     out
+}
+
+/// The cards of one folder (`""`: every folder), in the overview's order.
+pub fn folder_cards(cards: &[SessionCard], folder: &str) -> Vec<SidebarRow> {
+    let picked: Vec<SessionCard> = cards
+        .iter()
+        .filter(|c| folder.is_empty() || c.group == folder)
+        .cloned()
+        .collect();
+    card_rows(&picked)
 }
 
 /// What "Continuar" resumes, and whether the session still looks open.
@@ -416,6 +424,24 @@ pub fn es_host_error(e: &HostError) -> String {
         HostError::Closed => "la sesión ya no está en marcha".into(),
         HostError::Io(e) => format!("no se pudo hablar con Claude Code: {e}"),
         HostError::InvalidOption(v) => format!("opción no disponible: {v}"),
+    }
+}
+
+/// What "Limpiar ramas" did.
+pub fn cleaned_branches(removed: usize, kept: usize) -> String {
+    let done = match removed {
+        0 => "No había ramas sin trabajo pendiente.".to_string(),
+        1 => "Se eliminó 1 rama sin trabajo pendiente.".to_string(),
+        n => format!("Se eliminaron {n} ramas sin trabajo pendiente."),
+    };
+    match kept {
+        0 => done,
+        1 => format!(
+            "{done} 1 se queda: tiene cambios, commits sin fusionar o la sesión está abierta."
+        ),
+        n => format!(
+            "{done} {n} se quedan: tienen cambios, commits sin fusionar o la sesión está abierta."
+        ),
     }
 }
 
@@ -830,21 +856,37 @@ mod tests {
     }
 
     #[test]
-    fn sessions_are_grouped_under_their_folder() {
+    fn cleaning_branches_says_what_stayed() {
+        assert_eq!(
+            cleaned_branches(0, 0),
+            "No había ramas sin trabajo pendiente."
+        );
+        assert_eq!(
+            cleaned_branches(2, 0),
+            "Se eliminaron 2 ramas sin trabajo pendiente."
+        );
+        assert!(cleaned_branches(1, 1).starts_with("Se eliminó 1 rama"));
+        assert!(cleaned_branches(1, 1).contains("1 se queda"));
+    }
+
+    #[test]
+    fn the_sidebar_lists_folders_and_each_shows_its_cards() {
         use flowba::application::overview::build_cards;
         let t = sample_timeline();
-        let cards = build_cards(&sessions(), &t, &[], T0 + 120_000);
-        let rows = grouped_rows(&cards, &HashSet::new());
-        // two folders: heading, session, heading, session
-        assert_eq!(rows.len(), 4);
-        assert!(rows[0].header && !rows[1].header && rows[2].header && !rows[3].header);
-        assert_eq!(rows[0].ago, "1");
-        assert_eq!(rows[0].title, rows[1].project);
+        let mut cards = build_cards(&sessions(), &t, &[], T0 + 120_000);
+        cards[0].branch = Some("flowba/x".into());
+        let folders = folder_rows(&cards);
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].count, 1);
+        assert_eq!(folders[0].title, cards[0].project.as_str());
+        assert_eq!(folders[0].branches, 1);
+        assert_eq!(folders[1].branches, 0);
 
-        let folded: HashSet<String> = [rows[1].cwd.to_string()].into();
-        let rows = grouped_rows(&cards, &folded);
-        assert_eq!(rows.len(), 3, "a folded folder keeps only its heading");
-        assert!(rows[0].folded);
+        assert_eq!(folder_cards(&cards, "").len(), 2, "every folder");
+        let first = folder_cards(&cards, &cards[0].group);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].branch, "flowba/x");
+        assert!(folder_cards(&cards, "/nowhere").is_empty());
     }
 
     #[test]
