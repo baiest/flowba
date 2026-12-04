@@ -148,9 +148,6 @@ Start a **new** Claude Code session in the test project.
 - [ ] The diff icon (**Cambios**) is hidden in a clean folder and appears
       within ~5 s of a file changing.
 - [ ] Hovering each icon in a session's header shows its name.
-- [ ] A new session's branch is renamed after the session title once it has
-      one (`git branch` in the repo shows `flowba/<title>`), and Claude keeps
-      working in it.
 - [ ] The broom in a folder's header removes clean branches of closed
       sessions and says how many stayed.
 
@@ -169,19 +166,22 @@ Start a **new** Claude Code session in the test project.
 - [ ] **Cambios** on a session in a git folder lists the changed and new files;
       picking one shows green additions, red removals and line numbers. In a
       folder without git it says so instead of failing.
-- [ ] **Nueva sesión** in a git folder: the note names a `flowba/…` branch,
-      the session shows a **⑂** tag and stays under its project in the
-      sidebar; `git worktree list` in the repo shows the new folder, and the
-      main checkout has no new untracked files.
-- [ ] Two new sessions in the same repo get different branches and folders.
+- [ ] **Nueva sesión** in a git folder: no branch yet. Ask a question: still
+      none. Ask for a code change: before editing, Claude opens a branch
+      named after the task (`worktree-<task>`); the session shows a **⑂**
+      tag and stays under its project; `git worktree list` shows
+      `.claude/worktrees/<task>`, and `git status` in the main checkout stays
+      clean.
+- [ ] Two sessions changing code in the same repo get different branches.
+- [ ] **Continuar** on a session with a branch keeps working in that branch.
 - [ ] **Eliminar rama** on a session with no changes removes the folder and
       the branch at once. With an uncommitted file or an unmerged commit it
       warns first; **Cancelar** keeps everything, **Eliminar rama igual**
       removes it.
 - [ ] **Eliminar** a session that has a branch: the warning mentions it, and
       confirming removes the branch too.
-- [ ] Untick **Rama propia (worktree)** in the new-session menu: the next
-      session works in the project folder itself; the choice is remembered.
+- [ ] Untick **Rama propia al cambiar código** in the new-session menu: the
+      next session edits the project folder itself; the choice is remembered.
 
 ## 10. Persistence and robustness
 - [ ] Close and reopen Flowba: the history is still there.

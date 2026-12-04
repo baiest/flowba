@@ -18,7 +18,7 @@ describe("Overview", () => {
   });
 
   it("starts a session and comes back to the cards", async () => {
-    await app.click("Sin proyecto");
+    await app.newSessionNoProject();
     await app.say("hola");
     await app.waitForPart("Hola desde el Claude falso");
     await app.click("Volver a las sesiones");

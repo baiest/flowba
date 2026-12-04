@@ -113,17 +113,12 @@ impl fmt::Display for WorktreeError {
 
 impl std::error::Error for WorktreeError {}
 
-/// Makes and removes the worktree + branch a session works on.
+/// Looks after the worktree + branch a session works on (Claude Code makes
+/// them, with EnterWorktree).
 pub trait WorktreeManager: Send + Sync {
     /// The top folder of the repository `dir` is in; `None` outside git.
     fn repo_root(&self, dir: &Path) -> Option<PathBuf>;
-    /// A new branch from the repository's current HEAD, checked out in a new
-    /// folder under `parent`. `name` names both.
-    fn create(&self, repo: &Path, parent: &Path, name: &str) -> Result<Worktree, WorktreeError>;
     fn status(&self, worktree: &Worktree) -> Result<WorktreeStatus, WorktreeError>;
-    /// Renames the branch after what the session works on (`name` is free
-    /// text, such as its title); the folder stays. Returns the new state.
-    fn rename(&self, worktree: &Worktree, name: &str) -> Result<Worktree, WorktreeError>;
     /// Removes the folder and deletes the branch. Without `force`, refuses
     /// when [`WorktreeStatus::is_clean`] is false.
     fn remove(&self, worktree: &Worktree, force: bool) -> Result<(), WorktreeError>;
@@ -183,12 +178,14 @@ pub struct AgentHandle {
 
 /// Runs Claude Code sessions without a terminal.
 pub trait AgentHost: Send + Sync {
-    /// A new conversation in `cwd`, or `resume` an existing one.
+    /// A new conversation in `cwd`, or `resume` an existing one. `isolate`:
+    /// Claude moves to a worktree and branch of its own before it changes code.
     fn start(
         &self,
         cwd: &Path,
         resume: Option<&SessionId>,
         options: &SessionOptions,
+        isolate: bool,
     ) -> Result<AgentHandle, HostError>;
 }
 

@@ -85,15 +85,29 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
                 })
             })
             .collect(),
-        Some("user") => blocks(&v)
-            .filter(|b| b["type"] == "tool_result")
-            .filter_map(|b| {
-                Some(AgentEvent::ToolFinished {
-                    id: b["tool_use_id"].as_str()?.to_string(),
-                    ok: b["is_error"] != true,
+        Some("user") => {
+            let mut events: Vec<AgentEvent> = blocks(&v)
+                .filter(|b| b["type"] == "tool_result")
+                .filter_map(|b| {
+                    Some(AgentEvent::ToolFinished {
+                        id: b["tool_use_id"].as_str()?.to_string(),
+                        ok: b["is_error"] != true,
+                    })
                 })
-            })
-            .collect(),
+                .collect();
+            // EnterWorktree moved the session into its own worktree.
+            let result = &v["tool_use_result"];
+            if let (Some(path), Some(branch)) = (
+                result["worktreePath"].as_str(),
+                result["worktreeBranch"].as_str(),
+            ) {
+                events.push(AgentEvent::WorktreeEntered {
+                    path: path.to_string(),
+                    branch: branch.to_string(),
+                });
+            }
+            events
+        }
         Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
             let r = &v["request"];
             let tool = r["tool_name"].as_str().unwrap_or("?");
@@ -216,7 +230,17 @@ pub fn permission_line(
 
 /// The arguments that start `claude` headless for Flowba: stream-json both
 /// ways, permission prompts over stdio, and the session's options.
-pub fn launch_args(resume: Option<&SessionId>, options: &SessionOptions) -> Vec<String> {
+/// Told to a session that should keep its code changes on a branch of its
+/// own: Claude names it after the task, when it starts changing code.
+pub const ISOLATION_PROMPT: &str = "Other sessions may be working on this same repository at the same time. Before your first change to any file in it (editing, creating or deleting files, or a command that changes them or git state), call the EnterWorktree tool with a short kebab-case name that says what the task is (for example fix-login-timeout), and make all changes there. Do not do it for questions, reading or exploring code. If you are already in a worktree, keep using it.";
+
+/// The arguments of a Flowba-run session. `isolate`: ask Claude to move to
+/// its own worktree before changing code (see [`ISOLATION_PROMPT`]).
+pub fn launch_args(
+    resume: Option<&SessionId>,
+    options: &SessionOptions,
+    isolate: bool,
+) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -241,6 +265,9 @@ pub fn launch_args(resume: Option<&SessionId>, options: &SessionOptions) -> Vec<
     }
     if let Some(id) = resume {
         args.extend(["--resume".into(), id.as_str().to_string()]);
+    }
+    if isolate {
+        args.extend(["--append-system-prompt".into(), ISOLATION_PROMPT.into()]);
     }
     args
 }

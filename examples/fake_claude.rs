@@ -179,7 +179,29 @@ fn main() {
             continue;
         }
 
-        if text.contains("subagente") {
+        if text.contains("rama") {
+            // EnterWorktree, shaped like Claude Code 2.1.336's: the tool call
+            // and a result that carries the new folder and branch. Nothing is
+            // created on disk.
+            let id = format!("toolu_wt_{turn}");
+            let path = PathBuf::from(&cwd)
+                .join(".claude")
+                .join("worktrees")
+                .join("probar-rama");
+            emit(
+                &json!({"type": "assistant", "session_id": session, "message": {
+                "role": "assistant", "content": [{"type": "tool_use", "id": id,
+                    "name": "EnterWorktree", "input": {"name": "probar-rama"}}]}}),
+            );
+            emit(
+                &json!({"type": "user", "session_id": session, "parent_tool_use_id": null,
+                "message": {"role": "user", "content": [{"tool_use_id": id,
+                    "type": "tool_result", "content": "Created worktree"}]},
+                "tool_use_result": {"worktreePath": path.display().to_string(),
+                    "worktreeBranch": "worktree-probar-rama", "message": "Created worktree"}}),
+            );
+            say("Trabajo en mi propia rama");
+        } else if text.contains("subagente") {
             // One sub-agent, shaped like Claude Code 2.1.336's output: the
             // Agent call, task_* system events, and its own messages tagged
             // with parent_tool_use_id. It works for a few seconds so a test
