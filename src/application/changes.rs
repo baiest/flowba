@@ -276,15 +276,10 @@ fn fold_context(lines: Vec<DiffLine>, keep: usize) -> Vec<DiffLine> {
 /// The 1-based line where `fragment` starts in `file`, whatever the line
 /// endings of either (Windows files are CRLF, what Claude sends is LF).
 fn start_line(file: &str, fragment: &str) -> u32 {
-    let file = file.replace("
-", "
-");
-    let fragment = fragment.replace("
-", "
-");
+    let file = file.replace("\r\n", "\n");
+    let fragment = fragment.replace("\r\n", "\n");
     file.find(&fragment).map_or(1, |at| {
-        u32::try_from(file[..at].matches('
-').count() + 1).unwrap_or(1)
+        u32::try_from(file[..at].matches('\n').count() + 1).unwrap_or(1)
     })
 }
 

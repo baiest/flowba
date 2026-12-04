@@ -174,6 +174,8 @@ fn main() {
                 }
             };
             if allowed && let Ok(body) = std::fs::read_to_string(&file) {
+                // Files may be CRLF; the edit is described with LF.
+                let body = body.replace("\r\n", "\n");
                 let _ = std::fs::write(
                     &file,
                     body.replace("tres\ncuatro\ncinco", "TRES\ncuatro\nCINCO"),
