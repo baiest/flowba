@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 
 ## [Unreleased]
 
+## [0.0.1-beta.5] - 2026-12-04
+
 ### Added
 - **Each card says what is going on, without opening it.** What it is doing
   and on what ("Ejecutando cargo test · 8 min", "Editando callback.ts"), what
