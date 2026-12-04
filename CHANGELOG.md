@@ -42,6 +42,10 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   work as before.
 
 ### Changed
+- **Quieter message box.** One rounded row with the send button inside; the
+  model, effort and mode sit under it as plain text, like Claude Desktop.
+- Flowba's own naming calls never show up as sessions, even with a hook
+  installed by an older Flowba (they are forgotten on sight).
 - **Write from anywhere.** The message box is always there. Over a folder's
   cards it starts a new session in that folder with what you wrote; inside a
   session Flowba is not running, it reopens the session and sends it (asking

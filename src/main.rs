@@ -33,7 +33,8 @@ use flowba::application::ports::{
 };
 use flowba::application::timeline::Timeline;
 use flowba::application::titles::{
-    STARTUP_LOOKBACK_MS, TITLE_MAX_CHARS, TitleRefresher, TitleRequest, generate_and_store,
+    self as titles, STARTUP_LOOKBACK_MS, TITLE_MAX_CHARS, TitleRefresher, TitleRequest,
+    generate_and_store,
 };
 use flowba::domain::{
     AttentionId, AttentionItem, PermissionAnswer, Session, SessionId, TitleSource,
@@ -143,6 +144,8 @@ struct Screen {
     updates: UpdateFlow,
     live: live::LiveSessions,
     prefs_path: PathBuf,
+    /// Where Flowba's naming calls run; sessions there are its own, not the user's.
+    titles_dir: PathBuf,
     finishes: RefCell<FinishNotifier>,
     changes: Arc<dyn ChangeSource>,
     worktrees: Arc<dyn WorktreeManager>,
@@ -556,6 +559,27 @@ impl Screen {
         }
     }
 
+    /// Flowba's own naming calls are not sessions. The hook skips them, but
+    /// one installed by an older Flowba does not: forget what it recorded.
+    fn forget_naming_calls(&self, sessions: &mut Vec<Session>, timeline: &mut Timeline) {
+        let dir = self.titles_dir.to_string_lossy();
+        sessions.retain(|s| {
+            if !titles::is_inside(&dir, &s.cwd) {
+                return true;
+            }
+            if let Err(e) = forget_session(&*self.events, &*self.sessions, &*self.attention, &s.id)
+            {
+                log_error(format!(
+                    "cannot forget naming call {}: {}",
+                    s.id.as_str(),
+                    e.message()
+                ));
+            }
+            timeline.forget(&s.id);
+            false
+        });
+    }
+
     /// "+" on a project: a new Claude Code session in its folder.
     fn new_session(&self, cwd: &Path) {
         self.start_session(cwd, true, None);
@@ -804,17 +828,18 @@ impl Screen {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let Ok(timeline) = self.timeline.lock() else {
+        let Ok(mut timeline) = self.timeline.lock() else {
             return;
         };
         let now = self.clock.now_millis();
         let offset = local_offset_secs();
         let mut problems = Vec::new();
 
-        let sessions = self.sessions.list().unwrap_or_else(|e| {
+        let mut sessions = self.sessions.list().unwrap_or_else(|e| {
             problems.push(e.message().to_string());
             Vec::new()
         });
+        self.forget_naming_calls(&mut sessions, &mut timeline);
         self.poll_changes(&app);
         self.keep_changes_fresh(&app);
         for (local, session) in self.live.pump() {
@@ -1292,6 +1317,7 @@ fn main() -> Result<(), slint::PlatformError> {
             stores.sessions.clone(),
         ),
         prefs_path: data.join(PREFERENCES_FILE),
+        titles_dir: data.join("titles"),
         finishes: RefCell::default(),
         changes: Arc::new(GitChanges),
         worktrees: Arc::new(GitWorktrees),
