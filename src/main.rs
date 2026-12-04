@@ -33,7 +33,7 @@ use flowba::application::ports::{
 };
 use flowba::application::timeline::Timeline;
 use flowba::application::titles::{
-    TITLE_MAX_CHARS, TitleRefresher, TitleRequest, generate_and_store,
+    STARTUP_LOOKBACK_MS, TITLE_MAX_CHARS, TitleRefresher, TitleRequest, generate_and_store,
 };
 use flowba::domain::{
     AttentionId, AttentionItem, PermissionAnswer, Session, SessionId, TitleSource,
@@ -1221,7 +1221,9 @@ fn main() -> Result<(), slint::PlatformError> {
         dirty_rx: RefCell::default(),
         dirty_at: Cell::new(None),
         dirty: RefCell::default(),
-        titles: RefCell::new(TitleRefresher::new(SystemClock.now_millis())),
+        titles: RefCell::new(TitleRefresher::new(
+            SystemClock.now_millis() - STARTUP_LOOKBACK_MS,
+        )),
         title_requests,
     });
     app.set_version(flowba::VERSION.into());

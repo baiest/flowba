@@ -8,8 +8,8 @@ use flowba::application::normalize::normalize;
 use flowba::application::ports::SessionStore;
 use flowba::application::timeline::Timeline;
 use flowba::application::titles::{
-    REFRESH_EVERY_TURNS, TitleError, TitleGenerator, TitleRefresher, TitleRequest, clean_title,
-    generate_and_store,
+    REFRESH_EVERY_TURNS, SECOND_LOOK_AT_TURN, STARTUP_LOOKBACK_MS, TitleError, TitleGenerator,
+    TitleRefresher, TitleRequest, clean_title, generate_and_store, title_prompt,
 };
 use flowba::domain::{
     Event, EventId, Session, SessionDigest, SessionId, SessionStatus, TitleSource,
@@ -94,7 +94,7 @@ fn old_history_is_not_named_on_startup() {
 }
 
 #[test]
-fn a_generated_name_is_refreshed_every_ten_prompts() {
+fn a_generated_name_gets_a_second_look_then_every_ten_prompts() {
     let mut refresher = TitleRefresher::new(T0);
     let s = [session(
         SessionStatus::Waiting,
@@ -102,17 +102,37 @@ fn a_generated_name_is_refreshed_every_ten_prompts() {
         Some(T0 + 5),
     )];
     assert_eq!(refresher.due(&s, &timeline_with_prompts(1)).len(), 1);
-    assert!(
-        refresher
-            .due(&s, &timeline_with_prompts(REFRESH_EVERY_TURNS))
-            .is_empty()
-    );
+    assert!(refresher.due(&s, &timeline_with_prompts(2)).is_empty());
     assert_eq!(
         refresher
-            .due(&s, &timeline_with_prompts(1 + REFRESH_EVERY_TURNS))
+            .due(&s, &timeline_with_prompts(SECOND_LOOK_AT_TURN))
             .len(),
-        1
+        1,
+        "the first message often says little"
     );
+    let later = SECOND_LOOK_AT_TURN + REFRESH_EVERY_TURNS;
+    assert!(
+        refresher
+            .due(&s, &timeline_with_prompts(later - 1))
+            .is_empty()
+    );
+    assert_eq!(refresher.due(&s, &timeline_with_prompts(later)).len(), 1);
+}
+
+#[test]
+fn sessions_used_in_the_last_day_are_named_on_startup() {
+    let timeline = timeline_with_prompts(1);
+    let finished = T0 + 5;
+    let mut recent = TitleRefresher::new(finished + 3_600_000 - STARTUP_LOOKBACK_MS);
+    let s = [session(SessionStatus::Waiting, None, Some(finished))];
+    assert_eq!(recent.due(&s, &timeline).len(), 1);
+}
+
+#[test]
+fn the_prompt_asks_for_a_task_name() {
+    let text = title_prompt(&request());
+    assert!(text.contains("lista de tareas"), "{text}");
+    assert!(text.contains("Primer mensaje: x"), "{text}");
 }
 
 #[test]

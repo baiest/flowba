@@ -189,12 +189,12 @@ fn turn_notifications_default_on_after_30_seconds_and_can_be_turned_off() {
 }
 
 #[test]
-fn generated_titles_are_off_until_turned_on() {
+fn generated_titles_are_on_until_turned_off() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("preferences.json");
     let mut prefs = Preferences::load(&path);
-    assert!(!prefs.generate_titles());
-    prefs.set_generate_titles(true);
+    assert!(prefs.generate_titles(), "on by default");
+    prefs.set_generate_titles(false);
     prefs.save().unwrap();
-    assert!(Preferences::load(&path).generate_titles());
+    assert!(!Preferences::load(&path).generate_titles());
 }
