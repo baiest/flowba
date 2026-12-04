@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use flowba::application::live::{LiveState, PermissionPrompt};
+use flowba::application::live::{LiveState, PermissionPrompt, Subagent};
 use flowba::application::ports::{AgentControl, AgentHost, HostError, SessionStore};
 use flowba::domain::{
     AgentEvent, EFFORTS, MODELS, PERMISSION_MODES, PermissionAnswer, SessionId, SessionOptions,
@@ -44,6 +44,9 @@ pub struct LiveView {
     /// The tool running now.
     pub tool: Option<String>,
     pub permission: Option<PermissionPrompt>,
+    /// Requests waiting behind the one shown.
+    pub queued_permissions: usize,
+    pub subagents: Vec<Subagent>,
     pub options: SessionOptions,
 }
 
@@ -144,10 +147,7 @@ impl LiveSessions {
             cwd: cwd.to_path_buf(),
             control: handle.control,
             events: handle.events,
-            state: LiveState {
-                session: Some(session.clone()),
-                ..LiveState::default()
-            },
+            state: LiveState::for_session(session.clone()),
             options,
         });
         Ok(())
@@ -202,7 +202,9 @@ impl LiveSessions {
             failed: entry.state.failed,
             text: entry.state.text.clone(),
             tool: entry.state.tool.as_ref().map(|(_, s)| s.clone()),
-            permission: entry.state.permission.clone(),
+            permission: entry.state.permission().cloned(),
+            queued_permissions: entry.state.permissions.len().saturating_sub(1),
+            subagents: entry.state.subagents.clone(),
             options: entry.options.clone(),
         })
     }
@@ -272,7 +274,7 @@ impl LiveSessions {
             .iter_mut()
             .find(|e| e.is(selected))
             .ok_or(HostError::Closed)?;
-        let Some(prompt) = entry.state.permission.take() else {
+        let Some(prompt) = entry.state.take_permission() else {
             return Ok(());
         };
         entry.control.answer_permission(

@@ -660,6 +660,84 @@ component IconButton inherits Rectangle {
     }
 }
 
+// A sub-agent of a live session, as its card shows it.
+export struct SubagentRow {
+    description: string,
+    kind: string,
+    // "running" | "done" | "failed"
+    status: string,
+    // What it is doing now, or its report once done.
+    activity: string,
+    // The last thing it wrote.
+    text: string,
+    // "3 herramientas · 12 s"
+    detail: string,
+}
+
+// One sub-agent: what it is for, what it is doing, how far it got.
+component SubagentCard inherits Rectangle {
+    in property <SubagentRow> agent;
+    property <bool> running: agent.status == "running";
+    width: 260px;
+    height: 96px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: running ? Theme.primary.transparentize(0.6)
+        : agent.status == "failed" ? Theme.error.transparentize(0.5)
+        : Theme.outline-variant;
+    background: Theme.container;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                StatusDot {
+                    status: root.running ? "active" : root.agent.status == "failed" ? "error" : "done";
+                    size: 8px;
+                }
+            }
+            Text {
+                text: root.agent.description;
+                color: Theme.on-surface;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.agent.kind;
+                color: Theme.outline;
+                font-size: 10px;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.agent.activity != "" ? root.agent.activity
+                : root.running ? "Empezando…"
+                : root.agent.status == "failed" ? "No terminó"
+                : "Terminó";
+            color: root.agent.status == "failed" ? Theme.error : Theme.on-surface-variant;
+            font-size: 12px;
+            overflow: elide;
+        }
+        Text {
+            text: root.agent.text;
+            color: Theme.outline;
+            font-size: 11px;
+            overflow: elide;
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text {
+            text: root.agent.detail;
+            color: Theme.outline;
+            font-family: Theme.mono;
+            font-size: 10px;
+        }
+    }
+}
+
 // One value a composer picker offers.
 export struct Choice {
     value: string,
@@ -2128,6 +2206,10 @@ export component AppWindow inherits Window {
     in property <bool> live-busy;
     in property <string> live-permission;
     in property <bool> live-can-always;
+    // The sub-agent asking ("" for the main agent) and requests waiting behind.
+    in property <string> live-permission-agent;
+    in property <int> live-queued;
+    in property <[SubagentRow]> subagents;
     in property <string> live-mode;
     in property <string> live-model;
     in property <string> live-effort;
@@ -2754,7 +2836,20 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ---- Pinned to the bottom: what Claude asks, and where you answer ----
+            // ---- Pinned to the bottom: sub-agents, what Claude asks, where you answer ----
+            if root.live && root.subagents.length > 0: VerticalLayout {
+                spacing: 6px;
+                SectionLabel { text: "SUBAGENTES (" + root.subagents.length + ")"; }
+                Flickable {
+                    height: 96px;
+                    content-width: root.subagents.length * 268px - 8px;
+                    for agent[i] in root.subagents: SubagentCard {
+                        x: i * 268px;
+                        y: 0px;
+                        agent: agent;
+                    }
+                }
+            }
             if root.live && root.live-permission != "": Rectangle {
                 background: Theme.tertiary.transparentize(0.88);
                 border-radius: 10px;
@@ -2771,7 +2866,11 @@ export component AppWindow inherits Window {
                         }
                         Text {
                             horizontal-stretch: 1;
-                            text: "Claude quiere: " + root.live-permission;
+                            text: (root.live-permission-agent != ""
+                                    ? "Subagente «" + root.live-permission-agent + "» quiere: "
+                                    : "Claude quiere: ")
+                                + root.live-permission
+                                + (root.live-queued > 0 ? "  (+" + root.live-queued + " en cola)" : "");
                             color: Theme.on-surface;
                             font-size: 13px;
                             wrap: word-wrap;

@@ -179,7 +179,51 @@ fn main() {
             continue;
         }
 
-        if text.contains("editar") {
+        if text.contains("subagente") {
+            // One sub-agent, shaped like Claude Code 2.1.336's output: the
+            // Agent call, task_* system events, and its own messages tagged
+            // with parent_tool_use_id. It works for a few seconds so a test
+            // can see its card while it runs.
+            let agent = format!("toolu_agent_{turn}");
+            emit(&json!({"type": "assistant", "session_id": session,
+                "parent_tool_use_id": null, "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": agent, "name": "Agent",
+                     "input": {"description": "contar archivos",
+                               "subagent_type": "general-purpose", "prompt": "..."}}]}}));
+            emit(
+                &json!({"type": "system", "subtype": "task_started", "session_id": session,
+                "task_id": format!("task-{turn}"), "tool_use_id": agent,
+                "description": "contar archivos", "subagent_type": "general-purpose"}),
+            );
+            let inner = format!("toolu_glob_{turn}");
+            emit(&json!({"type": "assistant", "session_id": session,
+                "parent_tool_use_id": agent, "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": inner, "name": "Glob", "input": {"pattern": "*"}}]}}));
+            emit(
+                &json!({"type": "system", "subtype": "task_progress", "session_id": session,
+                "tool_use_id": agent, "description": "Buscando *",
+                "usage": {"total_tokens": 1200, "tool_uses": 1, "duration_ms": 900},
+                "last_tool_name": "Glob"}),
+            );
+            emit(&json!({"type": "stream_event", "session_id": session,
+                "parent_tool_use_id": agent, "event": {"type": "content_block_delta",
+                "index": 0, "delta": {"type": "text_delta", "text": "texto del subagente"}}}));
+            std::thread::sleep(Duration::from_secs(4));
+            emit(&json!({"type": "assistant", "session_id": session,
+                "parent_tool_use_id": agent, "message": {"role": "assistant", "content": [
+                    {"type": "text", "text": "Hay 2 archivos"}]}}));
+            emit(
+                &json!({"type": "system", "subtype": "task_notification", "session_id": session,
+                "tool_use_id": agent, "status": "completed", "summary": "Hay 2 archivos",
+                "usage": {"total_tokens": 2400, "tool_uses": 1, "duration_ms": 4100}}),
+            );
+            emit(
+                &json!({"type": "user", "session_id": session, "parent_tool_use_id": null,
+                "message": {"role": "user", "content": [{"tool_use_id": agent,
+                    "type": "tool_result", "content": "Hay 2 archivos"}]}}),
+            );
+            say("El subagente contó 2 archivos");
+        } else if text.contains("editar") {
             let file = PathBuf::from(&cwd).join("demo.txt");
             let input = json!({"file_path": file.display().to_string(),
                 "old_string": "tres\ncuatro\ncinco", "new_string": "TRES\ncuatro\nCINCO"});

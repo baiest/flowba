@@ -23,8 +23,18 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   are kept for when you continue it, and become the default for new
   sessions. When Claude leaves plan mode by itself, the picker follows.
 
+- **Sub-agents as cards.** When Claude launches sub-agents, the session shows
+  one card each above the message box: what it is for, what it is doing now
+  ("Buscando *"), how far it got (tools, time, tokens) and, when done, its
+  report. Their messages no longer mix into Claude's answer.
+
 ### Changed
 - `hook.log` entries use a readable local timestamp instead of milliseconds.
+- **Permission requests wait in line.** A second request no longer replaces
+  the first (which then never got an answer and left the session stuck); the
+  banner shows the oldest one, says which sub-agent asks, and how many wait.
+- When a background sub-agent finishes and Claude answers again by itself,
+  the new answer replaces the old one instead of being appended to it.
 - **The message box wraps.** Long text no longer widens the window: it wraps,
   the box grows up to about eight lines and then scrolls. Enter sends,
   Shift+Enter starts a new line.

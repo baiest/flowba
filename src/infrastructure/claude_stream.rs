@@ -11,7 +11,47 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
     };
+    // A sub-agent's own messages: never part of the main conversation.
+    if let Some(parent) = v["parent_tool_use_id"].as_str() {
+        return subagent_events(parent, &v);
+    }
     match v["type"].as_str() {
+        Some("system") if v["subtype"] == "task_started" => v["tool_use_id"]
+            .as_str()
+            .map(|id| {
+                vec![AgentEvent::SubagentStarted {
+                    id: id.to_string(),
+                    description: v["description"].as_str().unwrap_or_default().to_string(),
+                    kind: v["subagent_type"].as_str().unwrap_or_default().to_string(),
+                }]
+            })
+            .unwrap_or_default(),
+        Some("system") if v["subtype"] == "task_progress" => v["tool_use_id"]
+            .as_str()
+            .map(|id| {
+                let usage = &v["usage"];
+                vec![AgentEvent::SubagentProgress {
+                    id: id.to_string(),
+                    activity: v["description"].as_str().unwrap_or_default().to_string(),
+                    tool_uses: usage["tool_uses"]
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .unwrap_or(0),
+                    tokens: usage["total_tokens"].as_u64().unwrap_or(0),
+                    duration_ms: usage["duration_ms"].as_u64().unwrap_or(0),
+                }]
+            })
+            .unwrap_or_default(),
+        Some("system") if v["subtype"] == "task_notification" => v["tool_use_id"]
+            .as_str()
+            .map(|id| {
+                vec![AgentEvent::SubagentFinished {
+                    id: id.to_string(),
+                    ok: v["status"] == "completed",
+                    summary: v["summary"].as_str().unwrap_or_default().to_string(),
+                }]
+            })
+            .unwrap_or_default(),
         Some("system") if v["subtype"] == "init" => v["session_id"]
             .as_str()
             .and_then(|id| SessionId::new(id).ok())
@@ -59,6 +99,7 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             let tool = r["tool_name"].as_str().unwrap_or("?");
             vec![AgentEvent::PermissionAsked {
                 request_id: v["request_id"].as_str().unwrap_or_default().to_string(),
+                tool_use_id: r["tool_use_id"].as_str().unwrap_or_default().to_string(),
                 tool: tool.to_string(),
                 summary: describe_tool(tool, Some(&r["input"])),
                 input: r["input"].to_string(),
@@ -74,6 +115,36 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
         }],
         _ => Vec::new(),
     }
+}
+
+/// What a line written by a sub-agent (`parent` is the tool call that
+/// launched it) tells: the tools it calls and the text it writes. Its
+/// streamed pieces and tool results are left out; its progress comes from
+/// the `task_*` system events.
+fn subagent_events(parent: &str, v: &Value) -> Vec<AgentEvent> {
+    if v["type"] != "assistant" {
+        return Vec::new();
+    }
+    let mut events: Vec<AgentEvent> = blocks(v)
+        .filter(|b| b["type"] == "tool_use")
+        .filter_map(|b| {
+            Some(AgentEvent::SubagentTool {
+                id: parent.to_string(),
+                tool_use_id: b["id"].as_str()?.to_string(),
+            })
+        })
+        .collect();
+    let text: String = blocks(v)
+        .filter(|b| b["type"] == "text")
+        .filter_map(|b| b["text"].as_str())
+        .collect();
+    if !text.trim().is_empty() {
+        events.push(AgentEvent::SubagentText {
+            id: parent.to_string(),
+            text,
+        });
+    }
+    events
 }
 
 /// Why a stdout line that produced no event deserves a log entry: it is not
@@ -154,6 +225,7 @@ pub fn launch_args(resume: Option<&SessionId>, options: &SessionOptions) -> Vec<
         "stream-json",
         "--verbose",
         "--include-partial-messages",
+        "--forward-subagent-text",
         "--permission-prompt-tool",
         "stdio",
     ]
