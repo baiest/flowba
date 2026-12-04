@@ -47,6 +47,13 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   own setting (for example "Opus Plan" and "Bajo" from `~/.claude/settings.json`).
   New model choice: Opus Plan. Their arrows are always shown, so hovering no
   longer shifts the row.
+- **Data moved to `%USERPROFILE%\.flowba` (Windows).** Claude Desktop is a
+  packaged app, and Windows gives packaged apps, and every process they start,
+  a private copy of `AppData`. Sessions run from Claude Desktop were recorded
+  into that copy, so Flowba never showed them, and Flowba started from Claude
+  Desktop saw different data. On first start Flowba copies its database and
+  preferences to the new folder, keeps the old one as a backup (with a
+  `MOVED.txt` note), and points the hook at the new place.
 - **Quieter message box.** One rounded row with the send button inside; the
   model, effort and mode sit under it as plain text, like Claude Desktop.
 - Flowba's own naming calls never show up as sessions, even with a hook

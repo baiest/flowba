@@ -14,6 +14,7 @@ use flowba::domain::{
     AttentionItem, AttentionKind, Session, SessionId, SessionStatus, Worktree, WorktreeStatus,
 };
 use flowba::infrastructure::claude_settings::SettingsError;
+use flowba::infrastructure::data_move::DataMove;
 use flowba::infrastructure::desktop::DesktopError;
 use flowba::infrastructure::error_log::PreviousRun;
 use flowba::infrastructure::hook_setup::HookError;
@@ -494,6 +495,26 @@ pub fn claude_default_labels(settings: Option<&serde_json::Value>) -> (String, S
         model_label(&field("model")),
         effort_label(&field("effortLevel")),
     )
+}
+
+/// The launch note after moving the data out of AppData, and whether it is
+/// good news. `None` when nothing was moved.
+pub fn es_data_move(moved: &DataMove) -> Option<(String, bool)> {
+    match moved {
+        DataMove::NotNeeded => None,
+        DataMove::Moved { from, to } => Some((
+            format!(
+                "Flowba guarda ahora sus datos en {} (antes en {}, que queda como copia).                  Así también ve las sesiones que abres desde Claude Desktop.",
+                to.display(),
+                from.display()
+            ),
+            true,
+        )),
+        DataMove::Failed(e) => Some((
+            format!("No se pudieron mover los datos de Flowba fuera de AppData: {e}"),
+            false,
+        )),
+    }
 }
 
 /// The crash notice: what broke and where, or that nothing was recorded.
@@ -1032,6 +1053,21 @@ mod tests {
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].branch, "flowba/x");
         assert!(folder_cards(&cards, "/nowhere").is_empty());
+    }
+
+    #[test]
+    fn the_data_move_note_says_where_the_data_went() {
+        assert_eq!(es_data_move(&DataMove::NotNeeded), None);
+        let (note, good) = es_data_move(&DataMove::Moved {
+            from: PathBuf::from("old"),
+            to: PathBuf::from("new"),
+        })
+        .unwrap();
+        assert!(good);
+        assert!(note.contains("en new (antes en old"), "{note}");
+        let (note, good) = es_data_move(&DataMove::Failed("disk full".into())).unwrap();
+        assert!(!good);
+        assert!(note.ends_with("disk full"), "{note}");
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use flowba::infrastructure::paths::{
-    claude_settings_path, data_dir, db_path, logs_dir, no_project_dir,
+    claude_settings_path, data_dir, db_path, legacy_data_dir, logs_dir, no_project_dir,
 };
 
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -42,12 +42,29 @@ fn logs_live_in_the_data_dir() {
 
 #[cfg(windows)]
 #[test]
-fn windows_uses_local_app_data() {
-    let e = env(&[("LOCALAPPDATA", r"C:\Users\dev\AppData\Local")]);
+fn windows_keeps_data_in_the_profile_not_in_app_data() {
+    // Packaged apps (Claude Desktop) see a private copy of AppData.
+    let e = env(&[
+        ("LOCALAPPDATA", r"C:\Users\dev\AppData\Local"),
+        ("USERPROFILE", r"C:\Users\dev"),
+    ]);
+    assert_eq!(data_dir(&e), PathBuf::from(r"C:\Users\dev").join(".flowba"));
     assert_eq!(
-        data_dir(&e),
-        PathBuf::from(r"C:\Users\dev\AppData\Local").join("Flowba")
+        legacy_data_dir(&e),
+        Some(PathBuf::from(r"C:\Users\dev\AppData\Local").join("Flowba"))
     );
+}
+
+#[test]
+fn nothing_is_moved_when_an_override_picks_the_place() {
+    for key in ["FLOWBA_DATA_DIR", "FLOWBA_DB"] {
+        let pairs = [
+            (key, r"C:\elsewhere"),
+            ("LOCALAPPDATA", r"C:\Users\dev\AppData\Local"),
+        ];
+        let e = env(&pairs);
+        assert_eq!(legacy_data_dir(&e), None, "{key}");
+    }
 }
 
 #[cfg(target_os = "macos")]
