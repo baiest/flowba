@@ -373,9 +373,9 @@ pub struct Worktree {
     pub repo_root: String,
     /// Where the worktree is checked out; the session runs there.
     pub path: String,
-    /// `flowba/...`
+    /// Named by Claude after the task (`worktree-<task>`).
     pub branch: String,
-    /// The branch (or commit) it started from.
+    /// The branch (or commit) it started from; empty when not known.
     pub base: String,
 }
 

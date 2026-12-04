@@ -123,7 +123,7 @@ pub struct SessionCard {
     /// The folder it is listed under: its own, or for a session on a
     /// worktree, the repository's.
     pub group: String,
-    /// The `flowba/...` branch it works on, when it has its own worktree.
+    /// The branch it works on (`worktree-<task>`), when it has its own worktree.
     pub branch: Option<String>,
     pub title: String,
     pub status: SessionStatus,
