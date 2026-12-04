@@ -30,7 +30,7 @@ describe("Flowba", () => {
   });
 
   it("starts a session with no terminal and answers inside Flowba", async () => {
-    await app.click("Sin proyecto");
+    await app.newSessionNoProject();
     await app.say("hola");
     await app.waitForPart("Hola desde el Claude falso");
     await app.shot("answered");
