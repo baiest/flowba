@@ -4,7 +4,7 @@ mod common;
 
 use flowba::application::normalize::normalize;
 use flowba::application::overview::{
-    ActivitySummary, FinishNotifier, Need, activity_text_es, build_cards, filter_cards,
+    Activity, ActivitySummary, FinishNotifier, Need, activity_text_es, build_cards, filter_cards,
     summarize_latest_turn,
 };
 use flowba::application::timeline::Timeline;
@@ -351,4 +351,57 @@ fn a_turn_already_seen_is_not_announced() {
             .observe(&build_cards(&seen, &timeline, &[], NOW), &timeline, 30)
             .is_empty()
     );
+}
+
+fn activity_of_session(
+    status: SessionStatus,
+    raws: &[String],
+    items: &[AttentionItem],
+) -> Activity {
+    let mut timeline = Timeline::default();
+    for (i, raw) in raws.iter().enumerate() {
+        timeline.apply(&Event {
+            id: EventId(i as i64 + 1),
+            data: normalize(raw, T0 + i as i64 * 1000).unwrap(),
+        });
+    }
+    let sessions = [session("s", "api", status, T0)];
+    build_cards(&sessions, &timeline, items, NOW)[0].activity
+}
+
+#[test]
+fn a_card_shows_what_the_session_is_doing_as_one_icon() {
+    let working = SessionStatus::Active;
+    let edit = vec![
+        common::prompt("s", "x"),
+        common::pre_edit("s", "e1", "a.rs"),
+    ];
+    let bash = vec![common::prompt("s", "x"), common::pre_bash("s", "b1", "ls")];
+    let nothing_yet = vec![common::prompt("s", "x")];
+    assert_eq!(activity_of_session(working, &edit, &[]), Activity::Editing);
+    assert_eq!(activity_of_session(working, &bash, &[]), Activity::Running);
+    assert_eq!(
+        activity_of_session(working, &nothing_yet, &[]),
+        Activity::Thinking
+    );
+    assert_eq!(
+        activity_of_session(SessionStatus::Error, &bash, &[]),
+        Activity::Error
+    );
+
+    let ask = attention("s", AttentionKind::Permission, "x", None);
+    let blocked = attention("s", AttentionKind::Blocked, "x", None);
+    assert_eq!(
+        activity_of_session(SessionStatus::Waiting, &bash, &[ask]),
+        Activity::Waiting
+    );
+    assert_eq!(
+        activity_of_session(SessionStatus::Waiting, &bash, &[blocked]),
+        Activity::Error
+    );
+    assert_eq!(
+        activity_of_session(SessionStatus::Waiting, &bash, &[]),
+        Activity::Idle
+    );
+    assert_eq!(Activity::Editing.label_es(), "Editando");
 }

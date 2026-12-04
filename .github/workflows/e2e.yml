@@ -1,0 +1,60 @@
+name: E2E
+
+# The real Flowba, driven like a person would (Appium + Windows UI
+# Automation), against a stand-in `claude`. It needs a real desktop. Manual
+# only; not a required check.
+
+on:
+  # Only by hand (Actions > E2E > Run workflow): it takes ~9 minutes, so it is
+  # not run on every push. The usual way is locally, see e2e/README.md.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Flowba, its hook and the stand-in claude
+        run: cargo build --release --locked --bin flowba --bin flowba-hook --example fake_claude
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Appium and the Windows driver
+        working-directory: e2e
+        run: |
+          npm install
+          npx appium driver install --source=npm appium-novawindows-driver
+      - name: Prepare the scene
+        run: ./e2e/prepare.ps1 -Target "$PWD\target\release" -Work "$env:RUNNER_TEMP\flowba-e2e"
+      - name: Start Appium
+        working-directory: e2e
+        run: |
+          Start-Process -FilePath "cmd" -ArgumentList "/c","npx appium --log-level warn > appium.log 2>&1" -WindowStyle Hidden
+          for ($i = 0; $i -lt 30; $i++) {
+            try { Invoke-RestMethod http://127.0.0.1:4723/status | Out-Null; exit 0 } catch { Start-Sleep 1 }
+          }
+          Get-Content appium.log -ErrorAction SilentlyContinue
+          throw "Appium did not start"
+      - name: Run the tests
+        working-directory: e2e
+        run: npm test
+      - name: Keep screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-windows
+          path: |
+            e2e/out/
+            e2e/appium.log
+          if-no-files-found: ignore

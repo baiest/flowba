@@ -31,6 +31,11 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - Deny: same, with `"response":{"behavior":"deny","message":"why"}`. Claude
   receives the message as the tool result (`is_error: true`) and the turn's
   `result` lists it under `permission_denials`.
+- Allow and stop asking for this kind of action in this session: the allow
+  response also carries `"updatedPermissions": <the request's
+  permission_suggestions>`. Verified: after one such answer a second `Write`
+  in the same turn did not ask. Only offered when the request has
+  suggestions.
 - Interrupt the running turn:
   `{"type":"control_request","request_id":"<id>","request":{"subtype":"interrupt"}}`
   Answers at once with `control_response` (`still_queued: []`); the turn ends

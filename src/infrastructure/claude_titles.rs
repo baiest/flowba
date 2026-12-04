@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use super::terminal::find_program;
+use super::terminal::{claude_search_path, find_program};
 use crate::application::titles::{TitleError, TitleGenerator, TitleRequest, title_prompt};
 
 /// Set on the headless call so Flowba's hook skips it.
@@ -29,7 +29,7 @@ impl ClaudeTitleGenerator {
 
 impl TitleGenerator for ClaudeTitleGenerator {
     fn generate(&self, request: &TitleRequest) -> Result<String, TitleError> {
-        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = claude_search_path();
         let pathext = cfg!(windows)
             .then(|| std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into()));
         let claude = find_program("claude", &path, pathext.as_deref())

@@ -4,10 +4,12 @@
 //! use cases.
 
 use std::fmt;
+use std::path::Path;
+use std::sync::mpsc::Receiver;
 
 use crate::domain::{
-    AttentionId, AttentionItem, AttentionKind, Event, EventId, Millis, NewAttention, NewEvent,
-    Session, SessionId, TitleSource,
+    AgentEvent, AttentionId, AttentionItem, AttentionKind, Event, EventId, Millis, NewAttention,
+    NewEvent, PermissionAnswer, Session, SessionId, TitleSource,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,4 +95,59 @@ pub trait AttentionStore: Send + Sync {
 
 pub trait Clock: Send + Sync {
     fn now_millis(&self) -> Millis;
+}
+
+/// Why a Claude Code process could not be started or reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostError {
+    /// `claude` is not installed or not on PATH.
+    ClaudeNotFound,
+    /// The process could not be started.
+    Spawn(String),
+    /// The session's process is no longer running.
+    Closed,
+    /// Writing to the process failed.
+    Io(String),
+}
+
+impl fmt::Display for HostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ClaudeNotFound => f.write_str("the `claude` command was not found on PATH"),
+            Self::Spawn(e) => write!(f, "could not start Claude Code: {e}"),
+            Self::Closed => f.write_str("the session is no longer running"),
+            Self::Io(e) => write!(f, "could not talk to Claude Code: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for HostError {}
+
+/// A running session: what to say to it and what it says back.
+pub struct AgentHandle {
+    pub control: Box<dyn AgentControl>,
+    pub events: Receiver<AgentEvent>,
+}
+
+/// Runs Claude Code sessions without a terminal.
+pub trait AgentHost: Send + Sync {
+    /// A new conversation in `cwd`, or `resume` an existing one.
+    fn start(&self, cwd: &Path, resume: Option<&SessionId>) -> Result<AgentHandle, HostError>;
+}
+
+pub trait AgentControl: Send {
+    fn send(&mut self, text: &str) -> Result<(), HostError>;
+    /// Answers a `PermissionAsked`; `input` and `suggestions` are the ones
+    /// that came with it.
+    fn answer_permission(
+        &mut self,
+        request_id: &str,
+        answer: PermissionAnswer,
+        input: &str,
+        suggestions: &str,
+    ) -> Result<(), HostError>;
+    /// Cuts the running turn short; the process stays alive.
+    fn interrupt(&mut self) -> Result<(), HostError>;
+    /// Ends the process (closing its input first, then forcing it).
+    fn stop(&mut self);
 }

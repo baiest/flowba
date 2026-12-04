@@ -36,6 +36,82 @@ impl Need {
     }
 }
 
+/// What a session is doing, as one icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Activity {
+    Thinking,
+    Editing,
+    Running,
+    Reading,
+    Searching,
+    /// Waits for the human (permission, question).
+    Waiting,
+    /// Blocked or failed.
+    Error,
+    /// Finished a turn.
+    Done,
+    Idle,
+}
+
+impl Activity {
+    pub fn as_ui(self) -> &'static str {
+        match self {
+            Self::Thinking => "thinking",
+            Self::Editing => "editing",
+            Self::Running => "running",
+            Self::Reading => "reading",
+            Self::Searching => "searching",
+            Self::Waiting => "waiting",
+            Self::Error => "error",
+            Self::Done => "done",
+            Self::Idle => "idle",
+        }
+    }
+
+    /// One or two words for people, instead of a sentence.
+    pub fn label_es(self) -> &'static str {
+        match self {
+            Self::Thinking => "Pensando",
+            Self::Editing => "Editando",
+            Self::Running => "Ejecutando",
+            Self::Reading => "Leyendo",
+            Self::Searching => "Buscando",
+            Self::Waiting => "Te espera",
+            Self::Error => "Bloqueada",
+            Self::Done => "Lista",
+            Self::Idle => "En pausa",
+        }
+    }
+}
+
+fn working_activity(tool: Option<&str>) -> Activity {
+    match tool {
+        Some(t) if EDIT_TOOLS.contains(&t) => Activity::Editing,
+        Some("Bash") => Activity::Running,
+        Some("Read") => Activity::Reading,
+        Some("Grep" | "Glob" | "WebSearch" | "WebFetch") => Activity::Searching,
+        _ => Activity::Thinking,
+    }
+}
+
+fn activity_of(
+    need: Need,
+    status: SessionStatus,
+    waiting_on: Option<&AttentionItem>,
+    tool: Option<&str>,
+) -> Activity {
+    match need {
+        Need::WaitsForYou => match waiting_on {
+            Some(item) if item.kind == AttentionKind::Blocked => Activity::Error,
+            _ => Activity::Waiting,
+        },
+        Need::FinishedUnseen => Activity::Done,
+        Need::Working if status == SessionStatus::Error => Activity::Error,
+        Need::Working => working_activity(tool),
+        Need::Idle => Activity::Idle,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionCard {
     pub id: SessionId,
@@ -44,6 +120,7 @@ pub struct SessionCard {
     pub title: String,
     pub status: SessionStatus,
     pub need: Need,
+    pub activity: Activity,
     /// One line: what it is doing, or what it needs, or how it ended.
     pub headline: String,
     pub last_message: Option<String>,
@@ -142,8 +219,12 @@ pub fn build_cards(
             .or_insert((item, 1));
     }
     let mut doing: HashMap<&SessionId, &str> = HashMap::new();
+    let mut last_tool: HashMap<&SessionId, Option<&str>> = HashMap::new();
     for entry in timeline.newest_first() {
         doing.entry(&entry.session_id).or_insert(&entry.description);
+        last_tool
+            .entry(&entry.session_id)
+            .or_insert(entry.tool.as_deref());
     }
 
     let mut cards: Vec<SessionCard> = sessions
@@ -154,6 +235,10 @@ pub fn build_cards(
                 None => (None, 0),
             };
             let need = need_of(s, pending);
+            // Seen, but it did leave a result: still "ready", not "paused".
+            let ready = need == Need::Idle
+                && s.status == SessionStatus::Waiting
+                && s.digest.last_message.is_some();
             SessionCard {
                 id: s.id.clone(),
                 project: s.project.clone(),
@@ -161,6 +246,16 @@ pub fn build_cards(
                 title: display_title(s, timeline),
                 status: s.status,
                 need,
+                activity: if ready {
+                    Activity::Done
+                } else {
+                    activity_of(
+                        need,
+                        s.status,
+                        waiting_on,
+                        last_tool.get(&s.id).copied().flatten(),
+                    )
+                },
                 headline: headline(s, need, waiting_on, doing.get(&s.id).copied()),
                 last_message: s.digest.last_message.clone(),
                 finished_at: s.digest.last_message_at,

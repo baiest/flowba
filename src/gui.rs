@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use flowba::application::overview::{Need, SessionCard, display_title, short_id};
+use flowba::application::ports::HostError;
 use flowba::application::timeline::{EntryKind, EntryStatus, Timeline, TimelineEntry};
 use flowba::application::update::UpdateError;
 use flowba::application::view::{SyncPlan, clock_hms, sync_plan};
@@ -17,7 +18,8 @@ use flowba::infrastructure::terminal::{ClaudeLaunch, LaunchError, claude_command
 use flowba::infrastructure::updater::StartUpdateError;
 use slint::{Model, VecModel};
 
-use crate::{AttentionRow, SidebarRow, TimelineRow};
+use crate::{AttentionRow, ChangeFile, DiffRow, SidebarRow, TimelineRow};
+use flowba::application::changes::{ChangeKind, ChangesError, FileChange, LineKind};
 
 pub const GLOBAL_TITLE: &str = "Timeline global";
 
@@ -98,7 +100,7 @@ pub fn timeline_rows(
     expanded: &HashSet<String>,
     utc_offset_secs: i32,
 ) -> Vec<TimelineRow> {
-    timeline
+    let mut rows: Vec<TimelineRow> = timeline
         .newest_first()
         .filter(|e| selected.is_empty() || e.session_id.as_str() == selected)
         .filter(|e| filter.matches(e))
@@ -118,7 +120,13 @@ pub fn timeline_rows(
             grouped: i32::try_from(e.count).unwrap_or(i32::MAX),
             expanded: expanded.contains(&e.key),
         })
-        .collect()
+        .collect();
+    // The global view puts the newest on top; one session reads like a chat,
+    // oldest first with the newest next to the writing box.
+    if !selected.is_empty() {
+        rows.reverse();
+    }
+    rows
 }
 
 /// One row per session card, already ordered (what needs the human first).
@@ -131,12 +139,45 @@ pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
             headline: c.headline.as_str().into(),
             ago: c.ago.as_str().into(),
             status: c.status.as_str().into(),
+            header: false,
+            folded: false,
             need: c.need.as_ui().into(),
+            activity: c.activity.as_ui().into(),
+            label: c.activity.label_es().into(),
             session_id: c.id.as_str().into(),
             pending: i32::try_from(c.pending).unwrap_or(i32::MAX),
             cwd: c.cwd.as_str().into(),
         })
         .collect()
+}
+
+/// The sidebar list grouped by folder, like a file tree: a heading, then that
+/// folder's sessions. Groups keep the order of their most urgent session.
+pub fn grouped_rows(cards: &[SessionCard], folded: &HashSet<String>) -> Vec<SidebarRow> {
+    let mut order: Vec<&str> = Vec::new();
+    for c in cards {
+        if !order.contains(&c.cwd.as_str()) {
+            order.push(c.cwd.as_str());
+        }
+    }
+    let mut out = Vec::new();
+    for cwd in order {
+        let group: Vec<SessionCard> = cards.iter().filter(|c| c.cwd == cwd).cloned().collect();
+        let rows = card_rows(&group);
+        let is_folded = folded.contains(cwd);
+        out.push(SidebarRow {
+            header: true,
+            folded: is_folded,
+            cwd: cwd.into(),
+            title: group[0].project.as_str().into(),
+            ago: group.len().to_string().into(),
+            ..Default::default()
+        });
+        if !is_folded {
+            out.extend(rows);
+        }
+    }
+    out
 }
 
 /// What "Continuar" resumes, and whether the session still looks open.
@@ -266,6 +307,110 @@ pub fn es_settings_error(e: &SettingsError) -> String {
         SettingsError::UnexpectedShape(e) => {
             format!("settings.json tiene una forma inesperada: {e}")
         }
+    }
+}
+
+pub fn es_changes_error(e: &ChangesError) -> String {
+    match e {
+        ChangesError::GitNotFound => {
+            "no se encontró `git`; instálalo para ver los cambios del código".into()
+        }
+        ChangesError::NotARepo => {
+            "esta carpeta no es un repositorio git, así que no hay cambios que mostrar".into()
+        }
+        ChangesError::Failed(e) => format!("git falló: {e}"),
+    }
+}
+
+/// Most lines drawn for one file; a bigger diff is cut with a note.
+pub const MAX_DIFF_LINES: usize = 4000;
+
+fn kind_ui(kind: ChangeKind) -> &'static str {
+    match kind {
+        ChangeKind::Modified => "modified",
+        ChangeKind::Added => "added",
+        ChangeKind::Deleted => "deleted",
+        ChangeKind::Renamed => "renamed",
+        ChangeKind::Binary => "binary",
+    }
+}
+
+pub fn change_files(files: &[FileChange]) -> Vec<ChangeFile> {
+    files
+        .iter()
+        .map(|f| ChangeFile {
+            path: f.path.as_str().into(),
+            name: f.path.rsplit('/').next().unwrap_or(&f.path).into(),
+            dir: f.path.rsplit_once('/').map_or("", |(d, _)| d).into(),
+            kind: kind_ui(f.kind).into(),
+            added: i32::try_from(f.added).unwrap_or(i32::MAX),
+            removed: i32::try_from(f.removed).unwrap_or(i32::MAX),
+        })
+        .collect()
+}
+
+/// Pixels the widest line needs: gutter, sign and monospace text.
+pub fn diff_width(rows: &[DiffRow]) -> f32 {
+    let longest = rows
+        .iter()
+        .map(|r| r.text.chars().count())
+        .max()
+        .unwrap_or(0);
+    // 96 gutter + 22 sign + 20 margin; 12px Consolas is about 6.8px a char.
+    138.0 + longest as f32 * 6.9
+}
+
+/// Lines added and removed across every file.
+pub fn change_totals(files: &[FileChange]) -> (i32, i32) {
+    let sum = |f: fn(&FileChange) -> u32| {
+        i32::try_from(files.iter().map(f).sum::<u32>()).unwrap_or(i32::MAX)
+    };
+    (sum(|f| f.added), sum(|f| f.removed))
+}
+
+/// The lines of one file's diff and a note when it was cut or has none.
+pub fn diff_rows(file: &FileChange) -> (Vec<DiffRow>, String) {
+    let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+    let rows = file
+        .lines
+        .iter()
+        .take(MAX_DIFF_LINES)
+        .map(|l| DiffRow {
+            kind: match l.kind {
+                LineKind::Added => "add",
+                LineKind::Removed => "del",
+                LineKind::Context => "ctx",
+                LineKind::Hunk => "hunk",
+            }
+            .into(),
+            old_no: number(l.old_no).into(),
+            new_no: number(l.new_no).into(),
+            text: l.text.as_str().into(),
+        })
+        .collect();
+    let note = if file.kind == ChangeKind::Binary {
+        "Archivo binario: no hay texto que mostrar.".to_string()
+    } else if file.lines.len() > MAX_DIFF_LINES {
+        format!("Mostrando las primeras {MAX_DIFF_LINES} líneas.")
+    } else if file.lines.is_empty() {
+        match file.kind {
+            ChangeKind::Renamed => "Solo cambió de nombre.".to_string(),
+            _ => "Sin líneas que mostrar (archivo vacío o muy grande).".to_string(),
+        }
+    } else {
+        String::new()
+    };
+    (rows, note)
+}
+
+pub fn es_host_error(e: &HostError) -> String {
+    match e {
+        HostError::ClaudeNotFound => {
+            "no se encontró el comando `claude`; instala Claude Code y vuelve a intentarlo".into()
+        }
+        HostError::Spawn(e) => format!("no se pudo iniciar Claude Code: {e}"),
+        HostError::Closed => "la sesión ya no está en marcha".into(),
+        HostError::Io(e) => format!("no se pudo hablar con Claude Code: {e}"),
     }
 }
 
@@ -559,6 +704,24 @@ mod tests {
         assert_eq!(timeline_title(&labels, ""), GLOBAL_TITLE);
         assert_eq!(timeline_title(&labels, "nope"), GLOBAL_TITLE);
         assert_eq!(timeline_title(&labels, "s-web"), "web · sesión s-web");
+    }
+
+    #[test]
+    fn sessions_are_grouped_under_their_folder() {
+        use flowba::application::overview::build_cards;
+        let t = sample_timeline();
+        let cards = build_cards(&sessions(), &t, &[], T0 + 120_000);
+        let rows = grouped_rows(&cards, &HashSet::new());
+        // two folders: heading, session, heading, session
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].header && !rows[1].header && rows[2].header && !rows[3].header);
+        assert_eq!(rows[0].ago, "1");
+        assert_eq!(rows[0].title, rows[1].project);
+
+        let folded: HashSet<String> = [rows[1].cwd.to_string()].into();
+        let rows = grouped_rows(&cards, &folded);
+        assert_eq!(rows.len(), 3, "a folded folder keeps only its heading");
+        assert!(rows[0].folded);
     }
 
     #[test]

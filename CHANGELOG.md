@@ -35,9 +35,39 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 - The hook now stores Claude's last message and the session title
   (database migration 2; existing history is kept).
 
+- **Sessions run inside Flowba, no terminal windows.** **Nueva sesión** and
+  **Continuar** start Claude Code in the background (`claude -p` with
+  `stream-json`; see `docs/claude-stream-protocol.md`). You write in the box
+  at the bottom of the session, watch the answer arrive, and answer
+  permission requests with **Permitir / Siempre en esta sesión / Negar**.
+  **Interrumpir** cuts a running turn. Quitting Flowba or deleting a session
+  closes its process. **Abrir en terminal** keeps the old way as a secondary
+  button. Sessions started in an outside terminal are still seen through the
+  hooks; **Continuar** reopens them inside Flowba.
+- **Less text, more icons.** Each session shows what it is doing as one icon
+  (thinking, editing, running, reading, searching, waiting, blocked, ready,
+  paused) that breathes while it works and blinks while it waits for you.
+  Counts of edited files, commands, reads and errors are chips; Claude's last
+  message is folded to two lines (**Ver todo**).
+- **Cambios**: a viewer for what changed in the code. Open it from the
+  **Cambios** button or the pencil chip; it follows the files on its own and lists every file that differs from
+  the last commit (untracked ones too) with +/- counts, and shows the selected
+  file's diff with additions in green, removals in red and line numbers. It
+  runs `git diff` on the session's folder (a worktree works too); nothing is
+  stored. Needs `git` and a repository.
+- **Sessions grouped by folder** in the sidebar, each folder foldable.
+- In a session the writing box and permission buttons sit at the bottom and
+  the activity (hidden by default) reads oldest first.
+
+### Fixed
+- Finding `claude` no longer depends on the shell's `PATH`: an app opened from
+  Finder or the Start menu also looks in `~/.local/bin`, `~/.claude/local`,
+  Homebrew and a few other usual places.
+
 ### Changed
 - The per-project **+** is now **Nueva sesión aquí** in the session header.
 - Errors in code are typed and in English; the interface translates them.
+- The "observado" tag on every event is gone; only "declarado" is shown.
 
 ## [0.0.1-beta.3] - 2026-12-03
 
