@@ -1378,23 +1378,8 @@ fn main() -> Result<(), slint::PlatformError> {
         screen.connect_hook();
     }
     screen.refresh_hook();
-    match &moved {
-        DataMove::Moved { from, to } => show_launch(
-            &app,
-            format!(
-                "Flowba guarda ahora sus datos en {} (antes en {}, que queda como copia). \
-                 Así también ve las sesiones que abres desde Claude Desktop.",
-                to.display(),
-                from.display()
-            ),
-            true,
-        ),
-        DataMove::Failed(e) => show_launch(
-            &app,
-            format!("No se pudieron mover los datos de Flowba fuera de AppData: {e}"),
-            false,
-        ),
-        DataMove::NotNeeded => {}
+    if let Some((note, good)) = gui::es_data_move(&moved) {
+        show_launch(&app, note, good);
     }
 
     app.on_install_update({
