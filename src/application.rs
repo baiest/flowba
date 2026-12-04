@@ -11,6 +11,7 @@ pub mod overview;
 pub mod plan;
 pub mod poller;
 pub mod ports;
+pub mod pull_requests;
 pub mod timeline;
 pub mod titles;
 pub mod update;

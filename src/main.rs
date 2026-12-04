@@ -29,8 +29,9 @@ use flowba::application::overview::{
 };
 use flowba::application::poller::StorePoller;
 use flowba::application::ports::{
-    AttentionStore, Clock, EventStore, SessionStore, WorktreeManager,
+    AttentionStore, Clock, EventStore, PrError, PullRequestSource, SessionStore, WorktreeManager,
 };
+use flowba::application::pull_requests::PullRequest;
 use flowba::application::timeline::Timeline;
 use flowba::application::titles::{
     self as titles, STARTUP_LOOKBACK_MS, TITLE_MAX_CHARS, TitleRefresher, TitleRequest,
@@ -50,6 +51,7 @@ use flowba::infrastructure::error_log::{
 };
 use flowba::infrastructure::git_changes::GitChanges;
 use flowba::infrastructure::git_worktrees::GitWorktrees;
+use flowba::infrastructure::github_prs::GhPullRequests;
 use flowba::infrastructure::github_releases::GitHubReleases;
 use flowba::infrastructure::hook_setup::{HookSetup, HookState, shipped_hook};
 use flowba::infrastructure::memory::{
@@ -124,6 +126,13 @@ const CHANGES_EVERY: Duration = Duration::from_secs(2);
 /// How often the selected session's folder is checked for changes, to show
 /// "Cambios" only when there is something to see.
 const DIRTY_EVERY: Duration = Duration::from_secs(5);
+/// How often a session's pull requests are read again: the one looked at,
+/// and the others.
+const PRS_SELECTED_EVERY: Duration = Duration::from_secs(30);
+const PRS_EVERY: Duration = Duration::from_secs(180);
+
+/// A session's pull requests, as the background lookup found them.
+type PrsAnswer = (String, Result<Vec<PullRequest>, PrError>);
 
 struct Screen {
     app: slint::Weak<AppWindow>,
@@ -171,6 +180,14 @@ struct Screen {
     dirty_at: Cell<Option<std::time::Instant>>,
     /// Last known answer per session.
     dirty: RefCell<HashMap<String, bool>>,
+    pull_requests: Arc<dyn PullRequestSource>,
+    /// The running `gh` lookup: (session, its pull requests).
+    prs_rx: RefCell<Option<Receiver<PrsAnswer>>>,
+    /// Last known pull requests per session, and when they were read.
+    prs: RefCell<HashMap<String, (std::time::Instant, Vec<PullRequest>)>>,
+    /// Why they cannot be read (no `gh`, not signed in), once known.
+    prs_error: RefCell<Option<PrError>>,
+    detail_prs: Rc<VecModel<PrRow>>,
     titles: RefCell<TitleRefresher>,
     /// Requests for the thread that asks Claude Code for session names.
     title_requests: Sender<(SessionId, TitleRequest)>,
@@ -346,6 +363,112 @@ impl Screen {
 
     /// "Cambios" shows only when the selected session's folder has changes;
     /// `git` runs on its own thread every few seconds.
+    /// Reads, one session at a time in the background, the pull requests
+    /// each session linked to or opened from its branch: the selected one
+    /// often, the others now and then.
+    fn keep_prs_fresh(&self, app: &AppWindow, cards: &[SessionCard], timeline: &Timeline) {
+        let answer = match self.prs_rx.borrow().as_ref().map(Receiver::try_recv) {
+            Some(Ok(answer)) => Some(Ok(answer)),
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Some(Err(())),
+            _ => None,
+        };
+        if let Some(answer) = answer {
+            *self.prs_rx.borrow_mut() = None;
+            if let Ok((session, found)) = answer {
+                let list = match found {
+                    Ok(list) => {
+                        *self.prs_error.borrow_mut() = None;
+                        list
+                    }
+                    Err(e) => {
+                        if matches!(e, PrError::Failed(_)) {
+                            log_error(format!("cannot read the pull requests of {session}: {e:?}"));
+                        }
+                        *self.prs_error.borrow_mut() = Some(e);
+                        // Keep what was known; try again later.
+                        self.prs
+                            .borrow()
+                            .get(&session)
+                            .map(|(_, l)| l.clone())
+                            .unwrap_or_default()
+                    }
+                };
+                self.prs
+                    .borrow_mut()
+                    .insert(session, (std::time::Instant::now(), list));
+            }
+        }
+        let selected = app.get_selected_session().to_string();
+        self.show_prs(app, &selected, cards, timeline);
+        if self.prs_rx.borrow().is_some() {
+            return;
+        }
+        // Without `gh` (or its sign-in) only the session looked at retries.
+        let blocked = matches!(
+            *self.prs_error.borrow(),
+            Some(PrError::GhNotFound | PrError::NotSignedIn)
+        );
+        let due = |card: &SessionCard| {
+            let every = if card.id.as_str() == selected {
+                PRS_SELECTED_EVERY
+            } else {
+                PRS_EVERY
+            };
+            self.prs
+                .borrow()
+                .get(card.id.as_str())
+                .is_none_or(|(at, _)| at.elapsed() >= every)
+        };
+        let next = cards
+            .iter()
+            .filter(|c| c.id.as_str() == selected)
+            .chain(
+                cards
+                    .iter()
+                    .filter(|c| !blocked && c.id.as_str() != selected),
+            )
+            .find(|c| (c.branch.is_some() || !timeline.pr_links(&c.id).is_empty()) && due(c));
+        let Some(card) = next else {
+            return;
+        };
+        let session = card.id.as_str().to_string();
+        let cwd = PathBuf::from(&card.cwd);
+        let urls = timeline.pr_links(&card.id).to_vec();
+        let branch = card.branch.clone();
+        let source = self.pull_requests.clone();
+        let (tx, rx) = channel();
+        *self.prs_rx.borrow_mut() = Some(rx);
+        std::thread::spawn(move || {
+            let found = source.find(&cwd, &urls, branch.as_deref());
+            let _ = tx.send((session, found));
+        });
+    }
+
+    /// The selected session's pull requests in its detail.
+    fn show_prs(
+        &self,
+        app: &AppWindow,
+        selected: &str,
+        cards: &[SessionCard],
+        timeline: &Timeline,
+    ) {
+        let card = cards.iter().find(|c| c.id.as_str() == selected);
+        let rows: Vec<PrRow> = self
+            .prs
+            .borrow()
+            .get(selected)
+            .map(|(_, list)| list.iter().map(gui::pr_row).collect())
+            .unwrap_or_default();
+        let has_sources =
+            card.is_some_and(|c| c.branch.is_some() || !timeline.pr_links(&c.id).is_empty());
+        let note = match &*self.prs_error.borrow() {
+            Some(e) if rows.is_empty() && has_sources => gui::es_pr_error(e),
+            _ => String::new(),
+        };
+        app.set_detail_prs_note(note.into());
+        gui::sync_in_place(&self.detail_prs, rows);
+    }
+
     fn keep_dirty_fresh(&self, app: &AppWindow) {
         let answer = match self.dirty_rx.borrow().as_ref().map(Receiver::try_recv) {
             Some(Ok(answer)) => Some(Ok(answer)),
@@ -946,7 +1069,18 @@ impl Screen {
         app.set_compose_folder_title(compose_title.into());
         let visible = filter_cards(&cards, &app.get_search());
         gui::sync_in_place(&self.folders, gui::folder_rows(&visible));
-        let tiles = gui::folder_cards(&visible, &folder);
+        self.keep_prs_fresh(&app, &visible, &timeline);
+        let mut tiles = gui::folder_cards(&visible, &folder);
+        {
+            let prs = self.prs.borrow();
+            for tile in &mut tiles {
+                if let Some((_, list)) = prs.get(tile.session_id.as_str()) {
+                    let (label, state) = gui::card_pr(list);
+                    tile.pr_label = label.into();
+                    tile.pr_state = state.into();
+                }
+            }
+        }
         app.set_cards_with_plan(tiles.iter().any(|t| t.plan_total > 0));
         gui::sync_in_place(&self.sidebar, tiles);
         self.show_detail(&app, &cards, &timeline);
@@ -1383,6 +1517,11 @@ fn main() -> Result<(), slint::PlatformError> {
         titles_dir: data.join("titles"),
         finishes: RefCell::default(),
         changes: Arc::new(GitChanges),
+        pull_requests: Arc::new(GhPullRequests),
+        prs_rx: RefCell::default(),
+        prs: RefCell::default(),
+        prs_error: RefCell::default(),
+        detail_prs: Rc::new(VecModel::default()),
         worktrees: Arc::new(GitWorktrees),
         changes_rx: RefCell::default(),
         change_data: RefCell::default(),
@@ -1646,6 +1785,12 @@ fn main() -> Result<(), slint::PlatformError> {
     app.set_change_lines(ModelRc::from(screen.change_lines.clone()));
     app.set_perm_lines(ModelRc::from(screen.perm_lines.clone()));
     app.set_subagents(ModelRc::from(screen.subagents.clone()));
+    app.set_detail_prs(ModelRc::from(screen.detail_prs.clone()));
+    app.on_open_link(|url| {
+        if let Err(e) = desktop::open_url(url.as_str()) {
+            log_error(format!("cannot open {url}: {e:?}"));
+        }
+    });
     app.set_attention(ModelRc::from(screen.inbox.clone()));
     screen.refresh(true);
 

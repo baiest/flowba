@@ -212,3 +212,25 @@ pub trait AgentControl: Send {
     /// Ends the process (closing its input first, then forcing it).
     fn stop(&mut self);
 }
+
+/// Why the pull requests of a session could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrError {
+    /// The GitHub CLI (`gh`) is not installed.
+    GhNotFound,
+    /// `gh` is not signed in.
+    NotSignedIn,
+    Failed(String),
+}
+
+/// Reads pull requests from GitHub.
+pub trait PullRequestSource: Send + Sync {
+    /// The pull requests at `urls` and those whose head is `branch` (in the
+    /// repository of `cwd`), any state.
+    fn find(
+        &self,
+        cwd: &std::path::Path,
+        urls: &[String],
+        branch: Option<&str>,
+    ) -> Result<Vec<crate::application::pull_requests::PullRequest>, PrError>;
+}
