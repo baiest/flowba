@@ -34,7 +34,9 @@ jobs:
         working-directory: e2e
         run: |
           npm install
-          npx appium driver install --source=npm appium-novawindows-driver
+          # package.json may already bring the driver in; install it only when missing.
+          $drivers = cmd /c "npx appium driver list --installed 2>&1" | Out-String
+          if ($drivers -notmatch "novawindows") { npx appium driver install --source=npm appium-novawindows-driver }
       - name: Prepare the scene
         run: ./e2e/prepare.ps1 -Target "$PWD\target\release" -Work "$env:RUNNER_TEMP\flowba-e2e"
       - name: Start Appium
