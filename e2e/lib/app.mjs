@@ -71,9 +71,19 @@ export class Flowba {
   async click(name) {
     // Plain text with the same name (a folder in the sidebar called like a
     // menu item) cannot be invoked: look past it.
-    const el = this.driver.$(`//*[@Name="${name}" and @LocalizedControlType!="text"]`);
-    await el.waitForExist({ timeout: 20000, timeoutMsg: `no control "${name}" appeared` });
-    await this.driver.executeScript("windows: invoke", [el]);
+    // (NovaWindows has no `!=` in XPath: filter here by control type.)
+    const end = Date.now() + 20000;
+    for (;;) {
+      for (const el of await this.driver.$$(`//*[@Name="${name}"]`)) {
+        const type = await el.getTagName().catch(() => "");
+        if (!/text$/i.test(type)) {
+          await this.driver.executeScript("windows: invoke", [el]);
+          return;
+        }
+      }
+      if (Date.now() > end) throw new Error(`no control "${name}" appeared`);
+      await new Promise((r) => setTimeout(r, 200));
+    }
   }
 
   /** Puts text in the message box (ValuePattern) and sends it. */
