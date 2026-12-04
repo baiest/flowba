@@ -51,6 +51,17 @@ describe("Overview", () => {
     await app.waitFor("Mensaje");
   });
 
+  it("a card shows the plan of a session Flowba runs", async () => {
+    // Headless Claude only keeps a step list when Flowba turns its task
+    // tools on; the fake one answers "Sin herramientas de tareas" otherwise.
+    await app.newSessionNoProject();
+    await app.say("haz varios pasos");
+    await app.waitForPart("Plan en marcha");
+    await app.click("Volver a las sesiones");
+    await app.waitFor("Paso hecho: Crear a.txt");
+    await app.waitFor("Paso en curso: Crear b.txt");
+  });
+
   it("the inbox opens from the bell and closes", async () => {
     await app.click("Requiere atención");
     await app.waitFor("Cerrar avisos");

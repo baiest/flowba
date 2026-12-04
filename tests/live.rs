@@ -1,10 +1,12 @@
 //! Claude Code's stream-json as events, and what a live session shows.
 
 use flowba::application::live::{LiveState, SubagentStatus};
+use flowba::application::plan::StepStatus;
+use flowba::application::timeline::Timeline;
 use flowba::domain::{AgentEvent, PermissionAnswer, SessionId, SessionOptions};
 use flowba::infrastructure::claude_stream::{
-    diagnose_line, effort_line, interrupt_line, launch_args, model_line, parse_line,
-    permission_line, permission_mode_line, user_message_line,
+    PLAN_TOOLS_ENV, StreamReader, diagnose_line, effort_line, interrupt_line, launch_args,
+    launch_env, model_line, parse_line, permission_line, permission_mode_line, user_message_line,
 };
 
 fn fixture() -> Vec<Vec<AgentEvent>> {
@@ -492,4 +494,95 @@ fn entering_a_worktree_is_reported_with_its_folder_and_branch() {
             },
         ]
     );
+}
+
+#[test]
+fn headless_claude_is_given_the_step_list_tools() {
+    // `-p` leaves TaskCreate/TaskUpdate out; the variable brings them back
+    // and keeps Claude's default tool set (no `--tools` list to maintain).
+    assert_eq!(
+        launch_env(|_| false),
+        [("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")]
+    );
+    assert_eq!(PLAN_TOOLS_ENV, "CLAUDE_CODE_ENABLE_TODO_TOOLS");
+    // A value the person set themselves wins.
+    assert!(launch_env(|key| key == PLAN_TOOLS_ENV).is_empty());
+    let args = launch_args(None, &SessionOptions::default(), true);
+    assert!(
+        !args.iter().any(|a| a == "--tools" || a == "--allowedTools"),
+        "{args:?}"
+    );
+}
+
+#[test]
+fn plan_tool_calls_come_out_of_the_stream_with_their_result() {
+    // Recorded from a real `claude -p` run with the step-list tools on, plus
+    // a refused call and a sub-agent's own step.
+    let mut reader = StreamReader::default();
+    let done: Vec<(String, String, String, Option<String>)> =
+        include_str!("fixtures/claude_plan.jsonl")
+            .lines()
+            .flat_map(|line| reader.read(line))
+            .filter_map(|e| match e {
+                AgentEvent::PlanToolDone {
+                    id,
+                    tool,
+                    input,
+                    response,
+                } => Some((id, tool, input, response)),
+                _ => None,
+            })
+            .collect();
+    let tools: Vec<&str> = done.iter().map(|(_, t, _, _)| t.as_str()).collect();
+    assert_eq!(
+        tools,
+        ["TaskCreate", "TaskCreate", "TaskUpdate", "TaskUpdate"],
+        "no ToolSearch, no refused call, no sub-agent step"
+    );
+    let first: serde_json::Value = serde_json::from_str(done[0].3.as_deref().unwrap()).unwrap();
+    assert_eq!(first["task"]["id"], "1");
+
+    // Applied to the timeline, they make the card's plan.
+    let mut timeline = Timeline::default();
+    let session = SessionId::new("46ca216a-75fe-4e5c-ae50-3ff1204cb85e").unwrap();
+    for (id, tool, input, response) in &done {
+        let json = |t: &str| serde_json::from_str::<serde_json::Value>(t).unwrap();
+        timeline.apply_plan_call(
+            &session,
+            Some(id),
+            tool,
+            &json(input),
+            response.as_deref().map(json).as_ref(),
+        );
+    }
+    let steps: Vec<(&str, StepStatus)> = timeline
+        .plan(&session)
+        .expect("plan")
+        .steps
+        .iter()
+        .map(|s| (s.text.as_str(), s.status))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("Create a.txt", StepStatus::Done),
+            ("Create b.txt", StepStatus::Pending)
+        ]
+    );
+}
+
+#[test]
+fn a_line_with_several_results_gives_no_structured_result() {
+    // `tool_use_result` belongs to one call; with two it is not used.
+    let mut reader = StreamReader::default();
+    reader.read(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"TaskUpdate","input":{"taskId":"1","status":"completed"}},{"type":"tool_use","id":"b","name":"TaskUpdate","input":{"taskId":"2","status":"in_progress"}}]},"parent_tool_use_id":null}"#);
+    let events = reader.read(r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"ok"},{"type":"tool_result","tool_use_id":"b","content":"ok"}]},"parent_tool_use_id":null,"tool_use_result":{"success":true,"taskId":"1"}}"#);
+    let plan: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::PlanToolDone { id, response, .. } => Some((id.as_str(), response.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plan, [("a", None), ("b", None)]);
 }

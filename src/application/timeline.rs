@@ -12,7 +12,7 @@
 //! * Tools that only state intent (TodoWrite, ExitPlanMode) are `Intention`
 //!   entries with `Origin::Declared`. No progress percentages are invented.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -116,6 +116,9 @@ pub struct Timeline {
     titles: HashMap<SessionId, String>,
     /// Each session's step list (see [`super::plan`]).
     plans: HashMap<SessionId, Plan>,
+    /// Plan tool calls already applied, by session: the hook and the
+    /// stream of a session Flowba runs both report them.
+    plan_calls: HashMap<SessionId, HashSet<String>>,
 }
 
 impl Timeline {
@@ -154,6 +157,7 @@ impl Timeline {
             .collect();
         let had_title = self.titles.remove(session).is_some();
         self.plans.remove(session);
+        self.plan_calls.remove(session);
         if next == self.entries.len() && !had_title {
             return false;
         }
@@ -255,11 +259,7 @@ impl Timeline {
         let d = &event.data;
         // A new request after a finished plan starts from a clean slate.
         if d.kind == EventKind::PromptSubmitted {
-            let finished = self
-                .plans
-                .get(&d.session_id)
-                .is_some_and(|p| p.done() == p.steps.len());
-            return finished && self.plans.remove(&d.session_id).is_some();
+            return self.new_request(&d.session_id);
         }
         if d.kind != EventKind::ToolFinished {
             return false;
@@ -271,11 +271,50 @@ impl Timeline {
             return false;
         };
         let input = raw.get("tool_input").cloned().unwrap_or(Value::Null);
-        self.plans.entry(d.session_id.clone()).or_default().apply(
+        self.apply_plan_call(
+            &d.session_id,
+            d.tool_use_id.as_deref(),
             tool,
             &input,
             raw.get("tool_response"),
         )
+    }
+
+    /// The session got a new request: a finished plan is cleared, so the
+    /// next one starts from a clean slate. Returns whether it was.
+    pub fn new_request(&mut self, session: &SessionId) -> bool {
+        let finished = self
+            .plans
+            .get(session)
+            .is_some_and(|p| p.done() == p.steps.len());
+        finished && self.plans.remove(session).is_some()
+    }
+
+    /// Applies one finished call of a step-list tool, however it was
+    /// reported (hook or the stream of a session Flowba runs). `call` is the
+    /// tool call id: a call already applied is skipped. Returns whether the
+    /// plan changed.
+    pub fn apply_plan_call(
+        &mut self,
+        session: &SessionId,
+        call: Option<&str>,
+        tool: &str,
+        input: &Value,
+        response: Option<&Value>,
+    ) -> bool {
+        if let Some(call) = call
+            && !self
+                .plan_calls
+                .entry(session.clone())
+                .or_default()
+                .insert(call.to_string())
+        {
+            return false;
+        }
+        self.plans
+            .entry(session.clone())
+            .or_default()
+            .apply(tool, input, response)
     }
 
     fn push(&mut self, event: &Event, kind: EntryKind, status: EntryStatus) -> usize {

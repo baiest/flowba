@@ -771,7 +771,8 @@ component PlanStepLine inherits HorizontalLayout {
         }
     }
     Text {
-        accessible-role: none;
+        accessible-role: text;
+        accessible-label: (root.done ? "Paso hecho: " : root.active ? "Paso en curso: " : "Paso pendiente: ") + root.step.text;
         text: root.step.text;
         color: root.active ? Theme.on-surface
             : root.done ? Theme.outline

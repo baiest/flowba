@@ -18,6 +18,16 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   `medium`, `high`, `xhigh`, `max` (omitted = Claude's default). Built by
   `claude_stream::launch_args`.
 - `--verbose` is needed for `stream-json` output.
+- Environment: `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` (`claude_stream::launch_env`,
+  left alone when the person set it). Headless mode leaves the step-list
+  tools out: with 2.1.336 the `init` `tools` have no `TaskCreate`,
+  `TaskUpdate`, `TaskList`, `TaskGet` (nor `TodoWrite`), so a hosted
+  session never publishes a plan. The variable brings the `Task*` tools back
+  and keeps the default set (verified: 116 -> 120 tools). `--tools` with an
+  explicit list does the same, but `default` cannot be mixed with names, so
+  it would have to name every built-in tool and would lose new ones; unknown
+  names are ignored silently. `CLAUDE_CODE_ENABLE_TASKS=1` alone does not
+  help.
 - Keep **stdin open**: the child serves turns until stdin closes, then exits
   with code 0. Closing stdin is the clean shutdown.
 - `--permission-prompt-tool stdio` is what makes Claude Code ask Flowba.
@@ -71,7 +81,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `system` / `hook_*`, `commands_changed` | ignore |
 | `stream_event` | partial output; `event.type` is `message_start`, `content_block_start`, `content_block_delta` (`delta.type` `text_delta` with `text`), `content_block_stop`, `message_delta` (has `stop_reason`), `message_stop` |
 | `assistant` | a complete message; `message.content[]` blocks: `text`, `thinking` (empty text), `tool_use` (`id`, `name`, `input`) |
-| `user` | tool results: `message.content[]` block `tool_result` (`tool_use_id`, `content`, `is_error`) |
+| `user` | tool results: `message.content[]` block `tool_result` (`tool_use_id`, `content`, `is_error`); `tool_use_result` is the structured result of the line's call (one `tool_result` per line in practice), e.g. `{"task":{"id":"1","subject":..}}` for `TaskCreate`, `{"success":true,"taskId":"1",..}` for `TaskUpdate` |
 | `control_request` | Claude asks Flowba; see below |
 | `rate_limit_event` | ignore |
 | `result` | turn finished: `subtype`, `is_error`, `result`, `session_id`, `total_cost_usd`, `permission_denials[]`, `stop_reason` |

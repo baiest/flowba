@@ -421,6 +421,15 @@ pub enum AgentEvent {
         id: String,
         ok: bool,
     },
+    /// A call of a step-list tool (see `application::plan`) went through.
+    /// `input` and `response` are JSON; `response` is missing when Claude
+    /// did not give a structured result.
+    PlanToolDone {
+        id: String,
+        tool: String,
+        input: String,
+        response: Option<String>,
+    },
     /// Claude waits for the person to allow or deny a tool.
     PermissionAsked {
         request_id: String,
