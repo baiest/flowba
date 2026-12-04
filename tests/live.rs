@@ -253,7 +253,7 @@ fn claude_starts_with_the_session_options() {
         effort: "high".into(),
         mode: "plan".into(),
     };
-    let args = launch_args(Some(&sid()), &options).join(" ");
+    let args = launch_args(Some(&sid()), &options, false).join(" ");
     assert!(args.starts_with("-p --input-format stream-json --output-format stream-json"));
     assert!(args.contains("--permission-prompt-tool stdio"));
     assert!(args.contains("--permission-mode plan"));
@@ -262,7 +262,7 @@ fn claude_starts_with_the_session_options() {
     assert!(args.ends_with(&format!("--resume {}", sid().as_str())));
 
     // Claude's own defaults: no --model, no --effort.
-    let plain = launch_args(None, &SessionOptions::default()).join(" ");
+    let plain = launch_args(None, &SessionOptions::default(), false).join(" ");
     assert!(plain.contains("--permission-mode default"));
     assert!(!plain.contains("--model"));
     assert!(!plain.contains("--effort"));
@@ -274,7 +274,7 @@ fn claude_starts_with_the_session_options() {
         effort: "extreme".into(),
         mode: "bypassPermissions".into(),
     };
-    let odd = launch_args(None, &odd).join(" ");
+    let odd = launch_args(None, &odd, false).join(" ");
     assert!(odd.contains("--permission-mode default"), "{odd}");
     assert!(!odd.contains("gpt") && !odd.contains("extreme"), "{odd}");
 }
@@ -442,4 +442,54 @@ fn a_turn_claude_starts_by_itself_replaces_the_last_answer() {
     s.apply(&AgentEvent::Text("Two.".into()));
     assert!(s.busy);
     assert_eq!(s.text, "Two.");
+}
+
+#[test]
+fn sessions_in_a_repository_are_told_to_branch_before_changing_code() {
+    use flowba::infrastructure::claude_stream::ISOLATION_PROMPT;
+    let args = launch_args(None, &SessionOptions::default(), true);
+    let at = args
+        .iter()
+        .position(|a| a == "--append-system-prompt")
+        .expect("isolation prompt");
+    assert_eq!(args[at + 1], ISOLATION_PROMPT);
+    assert!(ISOLATION_PROMPT.contains("EnterWorktree"));
+    assert!(
+        !launch_args(None, &SessionOptions::default(), false)
+            .contains(&"--append-system-prompt".to_string())
+    );
+}
+
+#[test]
+fn entering_a_worktree_is_reported_with_its_folder_and_branch() {
+    // Shape of a real EnterWorktree result (claude 2.1.336), paths shortened.
+    let line = serde_json::json!({
+        "type": "user",
+        "parent_tool_use_id": null,
+        "session_id": "8da571dd-f360-44ec-8c11-b09e3eebc4c5",
+        "message": {"role": "user", "content": [{
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "content": r"Created worktree at C:\dev\app\.claude\worktrees\arreglar-login on branch worktree-arreglar-login."
+        }]},
+        "tool_use_result": {
+            "worktreePath": r"C:\dev\app\.claude\worktrees\arreglar-login",
+            "worktreeBranch": "worktree-arreglar-login",
+            "message": "Created worktree…"
+        }
+    })
+    .to_string();
+    assert_eq!(
+        parse_line(&line),
+        vec![
+            AgentEvent::ToolFinished {
+                id: "toolu_1".into(),
+                ok: true
+            },
+            AgentEvent::WorktreeEntered {
+                path: r"C:\dev\app\.claude\worktrees\arreglar-login".into(),
+                branch: "worktree-arreglar-login".into(),
+            },
+        ]
+    );
 }

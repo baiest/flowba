@@ -10,7 +10,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
        --include-partial-messages --forward-subagent-text
        --permission-prompt-tool stdio
        --permission-mode <mode> [--model <alias>] [--effort <level>]
-       [--resume <session-id>]
+       [--resume <session-id>] [--append-system-prompt <isolation prompt>]
 ```
 - Modes Flowba offers: `default` (asks; `manual` is accepted as an alias and
   reported back as `default`), `acceptEdits`, `plan`, `auto`. Models: `fable`,
@@ -109,6 +109,28 @@ The main agent's `tool_use` with `name: "Agent"` (input `description`,
   the sub-agent works; when it finishes Claude starts **another turn by
   itself**, with no user message (a second `init` and `result`).
 - A recorded run (trimmed) is `tests/fixtures/claude_subagent.jsonl`.
+
+### Worktrees (checked 2026-12-04, Haiku, `EnterWorktree`)
+A session in a git repository gets `--append-system-prompt` with
+`claude_stream::ISOLATION_PROMPT`: before its first change to the code,
+Claude calls `EnterWorktree` with a kebab-case name for the task. Flowba
+never makes the branch itself.
+- `EnterWorktree` is a deferred tool in headless mode too (Claude loads it
+  with `ToolSearch` first) and asks **no permission**.
+- It creates `<repo>/.claude/worktrees/<name>` on branch `worktree-<name>`
+  from HEAD, **locked**, and moves the session there: later tools and
+  `pwd` run in it.
+- Its `user` line carries `tool_use_result` {`worktreePath`,
+  `worktreeBranch`, `message`} → `WorktreeEntered`. Flowba records it as the
+  session's worktree and adds `.claude/worktrees/` to `.git/info/exclude`
+  (the folder would otherwise show as untracked in the main checkout).
+- `--resume` from the repository puts the session **back in its worktree**
+  (`init` reports the worktree as `cwd`), so Continuar starts in the
+  repository root.
+- Removing it needs `git worktree remove --force --force` (locked); a folder
+  deleted by hand must be unlocked before `git worktree prune`.
+- `ExitWorktree` is not handled: Flowba keeps the record until the branch is
+  removed.
 
 ## Findings that shape the design
 - One process = one conversation; many turns, memory kept (asked to remember a

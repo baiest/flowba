@@ -39,6 +39,7 @@ impl AgentHost for ClaudeHost {
         cwd: &Path,
         resume: Option<&SessionId>,
         options: &SessionOptions,
+        isolate: bool,
     ) -> Result<AgentHandle, HostError> {
         let path = claude_search_path();
         let pathext = cfg!(windows)
@@ -47,7 +48,7 @@ impl AgentHost for ClaudeHost {
             find_program("claude", &path, pathext.as_deref()).ok_or(HostError::ClaudeNotFound)?;
 
         let mut command = Command::new(claude);
-        command.args(launch_args(resume, options));
+        command.args(launch_args(resume, options, isolate));
         command
             .current_dir(cwd)
             .stdin(Stdio::piped())

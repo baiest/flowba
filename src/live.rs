@@ -10,7 +10,9 @@ use flowba::application::live::{LiveState, PermissionPrompt, Subagent};
 use flowba::application::ports::{AgentControl, AgentHost, HostError, SessionStore};
 use flowba::domain::{
     AgentEvent, EFFORTS, MODELS, PERMISSION_MODES, PermissionAnswer, SessionId, SessionOptions,
+    Worktree,
 };
+use flowba::infrastructure::git_worktrees::{claude_worktree_repo, hide_claude_worktrees};
 
 struct Entry {
     /// Stands for the session until Claude Code names it (first message).
@@ -20,6 +22,9 @@ struct Entry {
     events: Receiver<AgentEvent>,
     state: LiveState,
     options: SessionOptions,
+    /// The worktree Claude moved into before Claude Code named the session;
+    /// recorded once it does.
+    worktree: Option<Worktree>,
 }
 
 impl Entry {
@@ -96,9 +101,15 @@ impl LiveSessions {
     }
 
     /// Starts a new conversation in `cwd`; returns the key to select it by.
-    pub fn start(&self, cwd: &Path, options: SessionOptions) -> Result<String, HostError> {
+    /// `isolate`: Claude moves to a branch of its own before changing code.
+    pub fn start(
+        &self,
+        cwd: &Path,
+        options: SessionOptions,
+        isolate: bool,
+    ) -> Result<String, HostError> {
         let options = options.sanitized();
-        let handle = self.host.start(cwd, None, &options)?;
+        let handle = self.host.start(cwd, None, &options, isolate)?;
         let local = format!("new-{}", self.next.get());
         self.next.set(self.next.get() + 1);
         self.entries.borrow_mut().push(Entry {
@@ -108,6 +119,7 @@ impl LiveSessions {
             events: handle.events,
             state: LiveState::default(),
             options,
+            worktree: None,
         });
         Ok(local)
     }
@@ -125,6 +137,7 @@ impl LiveSessions {
         cwd: &Path,
         session: &SessionId,
         fallback: SessionOptions,
+        isolate: bool,
     ) -> Result<(), HostError> {
         if self.runs(session.as_str()) {
             return Ok(());
@@ -141,7 +154,7 @@ impl LiveSessions {
                 fallback.sanitized()
             }
         };
-        let handle = self.host.start(cwd, Some(session), &options)?;
+        let handle = self.host.start(cwd, Some(session), &options, isolate)?;
         self.entries.borrow_mut().push(Entry {
             local: session.as_str().to_string(),
             cwd: cwd.to_path_buf(),
@@ -149,6 +162,7 @@ impl LiveSessions {
             events: handle.events,
             state: LiveState::for_session(session.clone()),
             options,
+            worktree: None,
         });
         Ok(())
     }
@@ -163,6 +177,45 @@ impl LiveSessions {
                     AgentEvent::Started { session } => {
                         named.push((entry.local.clone(), session.clone()));
                         self.remember(session, &entry.options);
+                        if let Some(worktree) = entry.worktree.take()
+                            && let Err(e) = self.store.save_worktree(session, &worktree)
+                        {
+                            crate::log_error(format!(
+                                "cannot record the worktree of {}: {}",
+                                session.as_str(),
+                                e.message()
+                            ));
+                        }
+                    }
+                    AgentEvent::WorktreeEntered { path, branch } => {
+                        let repo_root = claude_worktree_repo(path)
+                            .unwrap_or_else(|| entry.cwd.display().to_string());
+                        // Its folder is inside the repository: keep it out of
+                        // the main checkout's `git status`.
+                        if let Err(e) = hide_claude_worktrees(Path::new(&repo_root)) {
+                            crate::log_error(format!(
+                                "cannot hide {repo_root}/.claude/worktrees: {e}"
+                            ));
+                        }
+                        let worktree = Worktree {
+                            repo_root,
+                            path: path.clone(),
+                            branch: branch.clone(),
+                            base: String::new(),
+                        };
+                        entry.cwd = PathBuf::from(path);
+                        match &entry.state.session {
+                            Some(session) => {
+                                if let Err(e) = self.store.save_worktree(session, &worktree) {
+                                    crate::log_error(format!(
+                                        "cannot record the worktree of {}: {}",
+                                        session.as_str(),
+                                        e.message()
+                                    ));
+                                }
+                            }
+                            None => entry.worktree = Some(worktree),
+                        }
                     }
                     AgentEvent::ModeChanged { mode }
                         if *mode != entry.options.mode

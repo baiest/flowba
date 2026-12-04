@@ -28,6 +28,19 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   ("Buscando *"), how far it got (tools, time, tokens) and, when done, its
   report. Their messages no longer mix into Claude's answer.
 
+- **A branch per session, when it starts changing code.** In a git repository,
+  Claude opens a worktree and branch of its own right before its first change
+  to the code, named after the task (`worktree-arreglar-login`, under
+  `.claude/worktrees/`, kept out of `git status`). Questions and reading need
+  no branch. Parallel sessions never edit the same files, and **Continuar**
+  picks the branch up again. The session stays listed under its project,
+  with a **⑂ branch** tag.
+  **Eliminar rama** removes the folder and the branch in one click, and asks
+  first when that would lose uncommitted files or commits not merged into any
+  other branch. Deleting the session removes its branch too. Turn it off in the
+  new-session menu (**Rama propia al cambiar código**); folders outside git
+  work as before.
+
 ### Changed
 - `hook.log` entries use a readable local timestamp instead of milliseconds.
 - **Permission requests wait in line.** A second request no longer replaces

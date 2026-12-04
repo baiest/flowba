@@ -365,6 +365,35 @@ impl SessionOptions {
     }
 }
 
+/// A git worktree Flowba made so one session works on its own branch,
+/// apart from the main checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    /// The repository it belongs to (its main working folder).
+    pub repo_root: String,
+    /// Where the worktree is checked out; the session runs there.
+    pub path: String,
+    /// Named by Claude after the task (`worktree-<task>`).
+    pub branch: String,
+    /// The branch (or commit) it started from; empty when not known.
+    pub base: String,
+}
+
+/// What would be lost by removing a worktree and its branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WorktreeStatus {
+    /// Files changed and not committed.
+    pub dirty_files: usize,
+    /// Commits on the branch that no other local branch has.
+    pub unmerged_commits: usize,
+}
+
+impl WorktreeStatus {
+    pub fn is_clean(&self) -> bool {
+        self.dirty_files == 0 && self.unmerged_commits == 0
+    }
+}
+
 /// The person's answer to a permission request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionAnswer {
@@ -446,6 +475,12 @@ pub enum AgentEvent {
     /// leaving plan mode once the plan is accepted).
     ModeChanged {
         mode: String,
+    },
+    /// Claude moved the session into a worktree of its own (EnterWorktree):
+    /// its folder and the branch it named.
+    WorktreeEntered {
+        path: String,
+        branch: String,
     },
     /// The process is gone.
     Exited,

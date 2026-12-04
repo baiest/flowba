@@ -14,6 +14,7 @@ const GENERATE_TITLES: &str = "generate_titles";
 const NOTIFY_FINISHED: &str = "notify_finished";
 const NOTIFY_AFTER_SECS: &str = "notify_after_secs";
 const SESSION_DEFAULTS: &str = "session_defaults";
+const ISOLATE_SESSIONS: &str = "isolate_sessions";
 /// A turn shorter than this does not nag.
 pub const DEFAULT_NOTIFY_AFTER_SECS: u64 = 30;
 
@@ -92,6 +93,19 @@ impl Preferences {
 
     pub fn set_check_updates(&mut self, on: bool) {
         self.doc.insert(CHECK_UPDATES.into(), Value::Bool(on));
+    }
+
+    /// New sessions in a git repository get their own worktree and branch;
+    /// on unless turned off.
+    pub fn isolate_sessions(&self) -> bool {
+        self.doc
+            .get(ISOLATE_SESSIONS)
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
+    pub fn set_isolate_sessions(&mut self, on: bool) {
+        self.doc.insert(ISOLATE_SESSIONS.into(), Value::Bool(on));
     }
 
     /// Model, effort and mode for new sessions: the last ones the person

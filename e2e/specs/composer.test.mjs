@@ -108,6 +108,13 @@ describe("Composer", () => {
     await app.gone("Buscando *");
   });
 
+  it("shows the branch Claude opens when it starts changing code", async () => {
+    await app.say("abre una rama");
+    await app.waitForPart("Trabajo en mi propia rama");
+    await app.waitFor("⑂ worktree-probar-rama");
+    await app.waitFor("Eliminar rama");
+  });
+
   it("sends with an icon button, and interrupts with another", async () => {
     await app.say("largo");
     await app.waitFor("Interrumpir");
