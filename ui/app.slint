@@ -473,6 +473,10 @@ component MenuItem inherits Rectangle {
     in property <string> title;
     in property <string> detail;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.detail;
+    accessible-action-default => { root.clicked(); }
     border-radius: 6px;
     background: touch.has-hover ? Theme.container-high : transparent;
     touch := TouchArea {
@@ -501,6 +505,9 @@ component MenuItem inherits Rectangle {
 component NewSessionEntry inherits Rectangle {
     callback pick-folder();
     callback no-project();
+    accessible-role: button;
+    accessible-label: "Nueva sesión";
+    accessible-action-default => { menu.show(); }
     border-radius: 6px;
     background: touch.has-hover ? Theme.container : transparent;
     animate background { duration: Theme.fast; }

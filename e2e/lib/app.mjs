@@ -86,6 +86,12 @@ export class Flowba {
     }
   }
 
+  /** A new session in the "Sin proyecto" folder, from the sidebar's menu. */
+  async newSessionNoProject() {
+    await this.click("Nueva sesión");
+    await this.click("Sin proyecto");
+  }
+
   /** Puts text in the message box (ValuePattern) and sends it. */
   async say(text) {
     const box = await this.waitFor("Mensaje");

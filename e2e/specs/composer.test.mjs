@@ -31,7 +31,7 @@ describe("Composer", () => {
 
   before(async () => {
     app = await launch();
-    await app.click("Sin proyecto");
+    await app.newSessionNoProject();
     await app.waitFor("Mensaje");
   });
   afterEach(async (t) => {
