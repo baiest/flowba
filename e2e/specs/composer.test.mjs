@@ -72,9 +72,8 @@ describe("Composer", () => {
     await until(() => log().includes("set_model opus"), "opus");
     await pick("Modelo", "Fable");
     await until(() => log().includes("set_model fable"), "fable");
-    await app.click("Modelo");
-    await app.click("Predeterminado");
-    await until(() => log().includes("set_model default"), "default model");
+    await pick("Modelo", "Opus Plan");
+    await until(() => log().includes("set_model opusplan"), "opusplan");
   });
 
   it("switching the effort reaches Claude", async () => {
@@ -82,8 +81,8 @@ describe("Composer", () => {
     await app.click("Alto");
     await until(() => log().includes("apply_flag_settings high"), "high effort");
     await app.click("Esfuerzo");
-    await app.click("Predeterminado");
-    await until(() => log().includes("apply_flag_settings default"), "default effort");
+    await app.click("Bajo");
+    await until(() => log().includes("apply_flag_settings low"), "low effort");
   });
 
   it("long text wraps instead of widening the window", async () => {

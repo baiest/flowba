@@ -42,6 +42,11 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   work as before.
 
 ### Changed
+- **The pickers say what you get, with icons.** No more "Predeterminado":
+  when a session picks no model or effort, the pickers show Claude Code's
+  own setting (for example "Opus Plan" and "Bajo" from `~/.claude/settings.json`).
+  New model choice: Opus Plan. Their arrows are always shown, so hovering no
+  longer shifts the row.
 - **Data moved to `%USERPROFILE%\.flowba` (Windows).** Claude Desktop is a
   packaged app, and Windows gives packaged apps, and every process they start,
   a private copy of `AppData`. Sessions run from Claude Desktop were recorded

@@ -428,6 +428,75 @@ pub fn diff_rows(file: &FileChange) -> (Vec<DiffRow>, String) {
     (rows, note)
 }
 
+/// A model as Claude Code names it, for people: an alias ("opusplan") or a
+/// full id ("claude-opus-5-5" → "Opus 5.5").
+pub fn model_label(model: &str) -> String {
+    let model = model.trim();
+    let (base, extra) = match model.split_once('[') {
+        Some((base, rest)) => (
+            base,
+            format!(" ({})", rest.trim_end_matches(']').to_uppercase()),
+        ),
+        None => (model, String::new()),
+    };
+    let name = match base {
+        "opusplan" => "Opus Plan".to_string(),
+        "default" | "" => return "Claude Code".to_string(),
+        _ => {
+            let id = base.strip_prefix("claude-").unwrap_or(base);
+            let mut words = Vec::new();
+            let mut version = Vec::new();
+            for part in id.split('-') {
+                if part.chars().all(|c| c.is_ascii_digit()) && part.len() <= 2 {
+                    version.push(part);
+                } else if version.is_empty() {
+                    let mut chars = part.chars();
+                    words.push(
+                        chars
+                            .next()
+                            .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+            if version.is_empty() {
+                words.join(" ")
+            } else {
+                format!("{} {}", words.join(" "), version.join("."))
+            }
+        }
+    };
+    name + &extra
+}
+
+pub fn effort_label(effort: &str) -> String {
+    match effort.trim() {
+        "low" => "Bajo",
+        "medium" => "Medio",
+        "high" => "Alto",
+        "xhigh" => "Muy alto",
+        "max" => "Máx",
+        _ => "Esfuerzo de Claude Code",
+    }
+    .to_string()
+}
+
+/// What a session that picks no model or effort gets: Claude Code's own
+/// settings (`model`, `effortLevel`), as labels.
+pub fn claude_default_labels(settings: Option<&serde_json::Value>) -> (String, String) {
+    let field = |key: &str| {
+        settings
+            .and_then(|s| s.get(key))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    (
+        model_label(&field("model")),
+        effort_label(&field("effortLevel")),
+    )
+}
+
 /// The launch note after moving the data out of AppData, and whether it is
 /// good news. `None` when nothing was moved.
 pub fn es_data_move(moved: &DataMove) -> Option<(String, bool)> {
@@ -435,7 +504,7 @@ pub fn es_data_move(moved: &DataMove) -> Option<(String, bool)> {
         DataMove::NotNeeded => None,
         DataMove::Moved { from, to } => Some((
             format!(
-                "Flowba guarda ahora sus datos en {} (antes en {}, que queda como copia).                  Así también ve las sesiones que abres desde Claude Desktop.",
+                "Flowba guarda ahora sus datos en {} (antes en {}, que queda como copia). Así también ve las sesiones que abres desde Claude Desktop.",
                 to.display(),
                 from.display()
             ),
@@ -825,6 +894,23 @@ mod tests {
     }
 
     #[test]
+    fn models_and_efforts_are_named_never_default() {
+        assert_eq!(model_label("opusplan"), "Opus Plan");
+        assert_eq!(model_label("opus"), "Opus");
+        assert_eq!(model_label("claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(model_label("claude-sonnet-5-5-20261001"), "Sonnet 5.5");
+        assert_eq!(model_label("sonnet[1m]"), "Sonnet (1M)");
+        let settings = serde_json::json!({"model": "opusplan", "effortLevel": "low"});
+        assert_eq!(
+            claude_default_labels(Some(&settings)),
+            ("Opus Plan".to_string(), "Bajo".to_string())
+        );
+        let (model, effort) = claude_default_labels(None);
+        assert!(!model.to_lowercase().contains("predeterminado"));
+        assert!(!effort.to_lowercase().contains("predeterminado"));
+    }
+
+    #[test]
     fn the_crash_notice_names_the_error_or_says_there_is_none() {
         let panicked = es_crash_detail(&PreviousRun::Panicked(
             "index out of bounds (src/main.rs:10:5)".into(),
@@ -979,6 +1065,7 @@ mod tests {
         .unwrap();
         assert!(good);
         assert!(note.contains("en new (antes en old"), "{note}");
+        assert!(!note.contains("  "), "no run of spaces: {note}");
         let (note, good) = es_data_move(&DataMove::Failed("disk full".into())).unwrap();
         assert!(!good);
         assert!(note.ends_with("disk full"), "{note}");
