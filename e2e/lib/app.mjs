@@ -1,7 +1,7 @@
 // Helpers to drive the real Flowba like a person would: find things by the
 // name a screen reader would read, click them, type, read the screen.
 import { remote } from "webdriverio";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const OUT = new URL("../out/", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
@@ -20,6 +20,8 @@ export async function launch() {
       "appium:app": app,
     },
   });
+  // The CI desktop is small; the app needs the room.
+  await driver.maximizeWindow().catch(() => {});
   return new Flowba(driver);
 }
 
@@ -72,6 +74,13 @@ export class Flowba {
     this.shots += 1;
     const file = join(OUT, `${String(this.shots).padStart(2, "0")}-${label}.png`);
     await this.driver.saveScreenshot(file);
+    return file;
+  }
+
+  /** What a screen reader sees right now, for working out why a step failed. */
+  async tree(label) {
+    const file = join(OUT, `${String(this.shots).padStart(2, "0")}-${label}.xml`);
+    writeFileSync(file, await this.driver.getPageSource());
     return file;
   }
 

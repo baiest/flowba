@@ -1,6 +1,6 @@
 // One session of Flowba, start to finish, with a stand-in `claude` that
 // answers the same way every time. The tests run in order and share the app.
-import { after, before, describe, it } from "node:test";
+import { after, afterEach, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +12,12 @@ describe("Flowba", () => {
   let app;
   before(async () => {
     app = await launch();
+  });
+  // After every step: a picture and the accessibility tree, pass or fail.
+  afterEach(async (t) => {
+    const label = t.name.replace(/[^a-z0-9]+/gi, "-").slice(0, 40);
+    await app?.shot(label).catch(() => {});
+    await app?.tree(label).catch(() => {});
   });
   after(async () => {
     await app?.shot("final").catch(() => {});
