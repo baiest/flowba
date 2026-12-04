@@ -67,6 +67,9 @@ pub struct LiveState {
     pub ended: bool,
     /// The last turn ended in an error.
     pub failed: bool,
+    /// Messages written while a turn ran, oldest first: they go together
+    /// once it ends.
+    pub queued: Vec<String>,
 }
 
 impl PermissionPrompt {
@@ -94,6 +97,32 @@ impl LiveState {
         self.subagents
             .retain(|s| s.status == SubagentStatus::Running);
         self.failed = false;
+    }
+
+    /// Keeps a message for when the running turn ends.
+    pub fn queue(&mut self, text: &str) {
+        self.queued.push(text.to_string());
+    }
+
+    /// Drops the queued message at `index`. Returns whether there was one.
+    pub fn unqueue(&mut self, index: usize) -> bool {
+        (index < self.queued.len()) && {
+            self.queued.remove(index);
+            true
+        }
+    }
+
+    /// Once the turn has ended (and the process lives), the queued messages
+    /// as one, emptying the queue.
+    pub fn take_queued(&mut self) -> Option<String> {
+        if self.busy || self.ended || self.queued.is_empty() {
+            return None;
+        }
+        Some(std::mem::take(&mut self.queued).join(
+            "
+
+",
+        ))
     }
 
     /// The request to show now (the oldest one).

@@ -168,6 +168,8 @@ struct Screen {
     /// The diff of the change a permission asks for, and whose it is.
     perm_lines: Rc<VecModel<DiffRow>>,
     subagents: Rc<VecModel<SubagentRow>>,
+    /// Messages waiting for the selected session's turn to end.
+    queued: Rc<VecModel<slint::SharedString>>,
     perm_shown: RefCell<String>,
     /// The file whose diff is shown, so a refresh keeps it.
     change_path: RefCell<String>,
@@ -291,7 +293,7 @@ impl Screen {
                 let pending = self.pending_message.borrow_mut().take();
                 match pending.filter(|(session, _)| session == id.as_str()) {
                     Some((_, text)) => match self.live.send(id.as_str(), &text) {
-                        Ok(()) => show_launch(&app, "Sesión reabierta.".into(), true),
+                        Ok(_) => show_launch(&app, "Sesión reabierta.".into(), true),
                         Err(e) => show_launch(
                             &app,
                             format!("No se pudo enviar: {}", gui::es_host_error(&e)),
@@ -771,7 +773,7 @@ impl Screen {
                         format!("No se pudo enviar: {}", gui::es_host_error(&e)),
                         false,
                     ),
-                    Some(Ok(())) => show_launch(
+                    Some(Ok(_)) => show_launch(
                         &app,
                         format!("Sesión nueva en {}.{branch_note}", cwd.display()),
                         true,
@@ -1215,9 +1217,14 @@ impl Screen {
             app.set_live_busy(false);
             app.set_live_permission("".into());
             gui::sync_in_place(&self.subagents, Vec::new());
+            gui::sync_in_place(&self.queued, Vec::new());
             return;
         };
         app.set_live_busy(view.busy);
+        gui::sync_in_place(
+            &self.queued,
+            view.queued.iter().map(|q| q.as_str().into()).collect(),
+        );
         app.set_live_mode(view.options.mode.as_str().into());
         app.set_live_model(view.options.model.as_str().into());
         app.set_live_effort(view.options.effort.as_str().into());
@@ -1527,6 +1534,7 @@ fn main() -> Result<(), slint::PlatformError> {
         change_data: RefCell::default(),
         perm_lines: Rc::new(VecModel::default()),
         subagents: Rc::new(VecModel::default()),
+        queued: Rc::new(VecModel::default()),
         perm_shown: RefCell::default(),
         change_path: RefCell::default(),
         changes_at: Cell::new(None),
@@ -1679,6 +1687,35 @@ fn main() -> Result<(), slint::PlatformError> {
             screen.refresh(false);
         }
     });
+    app.on_send_queued_now({
+        let screen = screen.clone();
+        move || {
+            let Some(app) = screen.app.upgrade() else {
+                return;
+            };
+            if let Err(e) = screen
+                .live
+                .send_queued_now(app.get_selected_session().as_str())
+            {
+                show_launch(&app, gui::es_interrupt_failed(&e), false);
+            }
+            screen.refresh(false);
+        }
+    });
+    app.on_unqueue({
+        let screen = screen.clone();
+        move |index| {
+            let Some(app) = screen.app.upgrade() else {
+                return;
+            };
+            if let Ok(index) = usize::try_from(index) {
+                screen
+                    .live
+                    .unqueue(app.get_selected_session().as_str(), index);
+            }
+            screen.refresh(false);
+        }
+    });
     app.on_interrupt_live({
         let screen = screen.clone();
         move || {
@@ -1791,6 +1828,7 @@ fn main() -> Result<(), slint::PlatformError> {
             log_error(format!("cannot open {url}: {e:?}"));
         }
     });
+    app.set_live_messages(ModelRc::from(screen.queued.clone()));
     app.set_attention(ModelRc::from(screen.inbox.clone()));
     screen.refresh(true);
 

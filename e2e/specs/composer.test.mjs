@@ -121,4 +121,17 @@ describe("Composer", () => {
     await app.waitFor("Enviar");
     await app.gone("Interrumpir");
   });
+
+  it("queues what is written during a turn, and sends it now on request", async () => {
+    await app.say("largo");
+    await app.waitFor("Interrumpir");
+    const box = await app.waitFor("Mensaje");
+    await app.driver.executeScript("windows: setValue", [box, "y luego esto"]);
+    await app.click("Poner en cola");
+    await app.waitFor("Quitar de la cola");
+    await app.waitFor("y luego esto");
+    await app.click("Enviar ya");
+    await app.gone("Quitar de la cola");
+    await app.waitForPart("Hola desde el Claude falso");
+  });
 });

@@ -15,6 +15,10 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   its checks fail or it conflicts, amber while they run. Read with GitHub CLI
   (`gh`) and your own sign-in: the session you look at every 30 s, the rest
   every few minutes.
+- **Write while Claude works.** The message box stays open during a turn.
+  What you send waits above the box ("En cola") and goes, all together, as
+  soon as the turn ends. **Enviar ya** stops the turn so it goes now; the
+  cross takes a message out of the queue.
 
 ### Fixed
 - **A card and its session say the same thing.** A Claude Desktop plan no
