@@ -161,3 +161,22 @@ pub fn prompt_titled(session: &str, text: &str, title: &str) -> String {
 pub fn prompt(session: &str, text: &str) -> String {
     with(base(session, "UserPromptSubmit"), json!({ "prompt": text }))
 }
+
+/// A finished call of any tool, with its input and result.
+pub fn post_tool(
+    session: &str,
+    tool_use_id: &str,
+    tool: &str,
+    input: Value,
+    response: Value,
+) -> String {
+    with(
+        base(session, "PostToolUse"),
+        json!({
+            "tool_name": tool,
+            "tool_input": input,
+            "tool_response": response,
+            "tool_use_id": tool_use_id,
+        }),
+    )
+}

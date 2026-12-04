@@ -5,13 +5,14 @@ mod common;
 use flowba::application::normalize::normalize;
 use flowba::application::overview::{
     Activity, ActivitySummary, FinishNotifier, Need, activity_text_es, apply_worktrees,
-    build_cards, filter_cards, same_folder, summarize_latest_turn,
+    build_cards, elapsed_es, filter_cards, same_folder, summarize_latest_turn,
 };
 use flowba::application::timeline::Timeline;
 use flowba::domain::{
     AttentionId, AttentionItem, AttentionKind, Event, EventId, Session, SessionDigest, SessionId,
     SessionStatus, Worktree,
 };
+use serde_json::json;
 
 const T0: i64 = 1_764_758_400_000;
 const NOW: i64 = T0 + 600_000;
@@ -158,16 +159,53 @@ fn a_working_session_shows_its_latest_activity() {
     }
     let sessions = [session("w", "api", SessionStatus::Active, T0 + 2_000)];
     let cards = build_cards(&sessions, &timeline, &[], NOW);
-    assert!(
-        cards[0].headline.starts_with("Trabajando · "),
-        "{}",
-        cards[0].headline
-    );
-    assert!(
-        cards[0].headline.contains("cargo test"),
-        "{}",
-        cards[0].headline
-    );
+    assert_eq!(cards[0].doing, "Ejecutando cargo test");
+    // Started at T0 + 2 s, now is T0 + 10 min.
+    assert_eq!(cards[0].doing_for.as_deref(), Some("9 min"));
+    assert_eq!(cards[0].headline, "", "the doing line says it all");
+}
+
+#[test]
+fn a_card_says_what_was_asked_and_where_the_plan_is() {
+    let mut timeline = Timeline::default();
+    let todos: Vec<_> = (1..=6)
+        .map(|n| {
+            let status = match n {
+                1 | 2 => "completed",
+                3 => "in_progress",
+                _ => "pending",
+            };
+            json!({"content": format!("Paso {n}"), "status": status, "activeForm": "x"})
+        })
+        .collect();
+    for (id, raw) in [
+        common::prompt("p", "Arregla el login\ny los tests"),
+        common::post_tool("p", "t1", "TodoWrite", json!({"todos": todos}), json!({})),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = i64::try_from(id).unwrap() + 1;
+        timeline.apply(&Event {
+            id: EventId(id),
+            data: normalize(raw, T0 + id * 1_000).unwrap(),
+        });
+    }
+    let sessions = [session("p", "api", SessionStatus::Active, T0 + 2_000)];
+    let card = &build_cards(&sessions, &timeline, &[], NOW)[0];
+    assert_eq!(card.asked.as_deref(), Some("Arregla el login"));
+    assert_eq!((card.plan_done, card.plan_total), (2, 6));
+    let shown: Vec<_> = card.steps.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(shown, ["Paso 2", "Paso 3", "Paso 4", "Paso 5"]);
+}
+
+#[test]
+fn elapsed_time_reads_short() {
+    assert_eq!(elapsed_es(45_000), "45 s");
+    assert_eq!(elapsed_es(8 * 60_000 + 30_000), "8 min");
+    assert_eq!(elapsed_es(3_600_000), "1 h");
+    assert_eq!(elapsed_es(3_900_000), "1 h 5 min");
+    assert_eq!(elapsed_es(-5), "0 s");
 }
 
 #[test]

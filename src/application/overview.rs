@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 
 use super::normalize::truncate;
-use super::timeline::{EntryKind, EntryStatus, Timeline};
+use super::plan::{Plan, Step, StepStatus};
+use super::timeline::{EntryKind, EntryStatus, Timeline, TimelineEntry};
 use super::view::relative_time_es;
 use crate::domain::{
     AttentionItem, AttentionKind, Millis, Session, SessionId, SessionStatus, Worktree,
@@ -14,6 +15,8 @@ use crate::domain::{
 
 const SHORT_ID_CHARS: usize = 8;
 const HEADLINE_DETAIL_MAX_CHARS: usize = 100;
+/// The thing an activity acts on ("cargo test", "main.rs").
+const DOING_OBJECT_MAX_CHARS: usize = 48;
 
 /// Why a session is where it is in the list. The order of the variants is the
 /// order of the list: what needs the human first.
@@ -129,7 +132,20 @@ pub struct SessionCard {
     pub status: SessionStatus,
     pub need: Need,
     pub activity: Activity,
-    /// One line: what it is doing, or what it needs, or how it ended.
+    /// The activity and what it acts on: "Ejecutando cargo test",
+    /// "Editando main.rs"; just "Pensando" when there is nothing to name.
+    pub doing: String,
+    /// How long the current step has been going ("8 min"), while it works.
+    pub doing_for: Option<String>,
+    /// The person's latest message to it, so a glance tells what it is on.
+    pub asked: Option<String>,
+    /// A few steps of its plan around the one under way (see `plan_window`).
+    pub steps: Vec<Step>,
+    /// Steps done and in all, when it keeps a plan.
+    pub plan_done: usize,
+    pub plan_total: usize,
+    /// One line: what it needs, or how it ended (empty while it works: see
+    /// `doing`).
     pub headline: String,
     pub last_message: Option<String>,
     /// When Claude's latest message arrived, i.e. when its turn ended.
@@ -179,12 +195,7 @@ fn need_of(session: &Session, pending: u32) -> Need {
     }
 }
 
-fn headline(
-    session: &Session,
-    need: Need,
-    waiting_on: Option<&AttentionItem>,
-    doing: Option<&str>,
-) -> String {
+fn headline(session: &Session, need: Need, waiting_on: Option<&AttentionItem>) -> String {
     let detail = |text: &str| truncate(first_line(text), HEADLINE_DETAIL_MAX_CHARS);
     let last = session.digest.last_message.as_deref().map(detail);
     match need {
@@ -199,14 +210,80 @@ fn headline(
             Some(text) => format!("Terminó: {text}"),
             None => "Terminó".to_string(),
         },
-        Need::Working => match doing {
-            Some(text) => format!("Trabajando · {}", detail(text)),
-            None => "Trabajando".to_string(),
-        },
+        // `doing` says it, with what.
+        Need::Working => String::new(),
         Need::Idle if session.status == SessionStatus::Done => "Cerrada".to_string(),
         Need::Idle => match last {
             Some(text) => format!("Lista · {text}"),
             None => "En pausa".to_string(),
+        },
+    }
+}
+
+/// The activity and what it acts on, from the session's latest step.
+fn doing_of(activity: Activity, latest: Option<&TimelineEntry>) -> String {
+    let label = activity.label_es();
+    let acts_on = matches!(
+        activity,
+        Activity::Editing | Activity::Running | Activity::Reading | Activity::Searching
+    );
+    let object = latest.filter(|_| acts_on).and_then(|e| {
+        let name = |path: &str| {
+            let trimmed = path.trim_end_matches(['/', '\\']);
+            trimmed
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(trimmed)
+                .to_string()
+        };
+        e.command
+            .as_deref()
+            .map(|c| first_line(c).to_string())
+            .or_else(|| e.files.first().map(|f| name(f)))
+            .or_else(|| {
+                let d = e.description.as_str();
+                let d = d.split_once(": ").map_or(d, |(_, rest)| rest);
+                (!d.trim().is_empty()).then(|| first_line(d).to_string())
+            })
+    });
+    match object {
+        Some(o) => format!("{label} {}", truncate(o.trim(), DOING_OBJECT_MAX_CHARS)),
+        None => label.to_string(),
+    }
+}
+
+/// How many plan steps a card shows.
+pub const PLAN_STEPS_SHOWN: usize = 4;
+
+/// Up to `PLAN_STEPS_SHOWN` steps around the one under way (else the next to
+/// do, else the last ones): one before it for context, then what follows.
+pub fn plan_window(plan: &Plan) -> Vec<Step> {
+    let steps = &plan.steps;
+    let focus = steps
+        .iter()
+        .position(|s| s.status == StepStatus::Active)
+        .or_else(|| steps.iter().position(|s| s.status == StepStatus::Pending))
+        .unwrap_or(steps.len().saturating_sub(1));
+    let start = focus
+        .saturating_sub(1)
+        .min(steps.len().saturating_sub(PLAN_STEPS_SHOWN));
+    steps
+        .iter()
+        .skip(start)
+        .take(PLAN_STEPS_SHOWN)
+        .cloned()
+        .collect()
+}
+
+/// "45 s", "8 min", "1 h 5 min".
+pub fn elapsed_es(ms: Millis) -> String {
+    let secs = ms.max(0) / 1000;
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min", secs / 60),
+        _ => match (secs / 3600, secs % 3600 / 60) {
+            (h, 0) => format!("{h} h"),
+            (h, m) => format!("{h} h {m} min"),
         },
     }
 }
@@ -226,13 +303,22 @@ pub fn build_cards(
             .and_modify(|(_, n)| *n += 1)
             .or_insert((item, 1));
     }
-    let mut doing: HashMap<&SessionId, &str> = HashMap::new();
     let mut last_tool: HashMap<&SessionId, Option<&str>> = HashMap::new();
+    let mut latest: HashMap<&SessionId, &TimelineEntry> = HashMap::new();
+    let mut asked: HashMap<&SessionId, &str> = HashMap::new();
     for entry in timeline.newest_first() {
-        doing.entry(&entry.session_id).or_insert(&entry.description);
         last_tool
             .entry(&entry.session_id)
             .or_insert(entry.tool.as_deref());
+        latest.entry(&entry.session_id).or_insert(entry);
+        if entry.kind == EntryKind::Prompt {
+            asked.entry(&entry.session_id).or_insert(
+                entry
+                    .description
+                    .strip_prefix("Prompt: ")
+                    .unwrap_or(&entry.description),
+            );
+        }
     }
 
     let mut cards: Vec<SessionCard> = sessions
@@ -247,26 +333,44 @@ pub fn build_cards(
             let ready = need == Need::Idle
                 && s.status == SessionStatus::Waiting
                 && s.digest.last_message.is_some();
+            let activity = if ready {
+                Activity::Done
+            } else {
+                activity_of(
+                    need,
+                    s.status,
+                    waiting_on,
+                    last_tool.get(&s.id).copied().flatten(),
+                )
+            };
+            let plan = timeline.plan(&s.id);
+            let doing_for = latest
+                .get(&s.id)
+                .filter(|_| need == Need::Working)
+                .map(|e| elapsed_es(now - e.started_at));
+            let title = display_title(s, timeline);
+            // Not when the title already is that message.
+            let asked = asked
+                .get(&s.id)
+                .map(|a| truncate(first_line(a), HEADLINE_DETAIL_MAX_CHARS))
+                .filter(|a| a.trim() != title.trim());
             SessionCard {
                 id: s.id.clone(),
                 project: s.project.clone(),
                 cwd: s.cwd.clone(),
                 group: s.cwd.clone(),
                 branch: None,
-                title: display_title(s, timeline),
+                title,
                 status: s.status,
                 need,
-                activity: if ready {
-                    Activity::Done
-                } else {
-                    activity_of(
-                        need,
-                        s.status,
-                        waiting_on,
-                        last_tool.get(&s.id).copied().flatten(),
-                    )
-                },
-                headline: headline(s, need, waiting_on, doing.get(&s.id).copied()),
+                activity,
+                doing: doing_of(activity, latest.get(&s.id).copied()),
+                doing_for,
+                steps: plan.map(plan_window).unwrap_or_default(),
+                plan_done: plan.map_or(0, Plan::done),
+                plan_total: plan.map_or(0, |p| p.steps.len()),
+                asked,
+                headline: headline(s, need, waiting_on),
                 last_message: s.digest.last_message.clone(),
                 finished_at: s.digest.last_message_at,
                 pending,

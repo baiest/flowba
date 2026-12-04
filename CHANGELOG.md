@@ -7,6 +7,12 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 ## [Unreleased]
 
 ### Added
+- **Each card says what is going on, without opening it.** What it is doing
+  and on what ("Ejecutando cargo test · 8 min", "Editando callback.ts"), what
+  you last asked it ("Tú: …"), and its plan when Claude keeps one: a progress
+  bar with "2/5" and the steps around the current one (done, under way,
+  still to do). The plan is read from `TodoWrite`, `TaskCreate`/`TaskUpdate`
+  and Claude Desktop's step list; a finished plan clears on your next message.
 - **Error log.** Flowba writes what it cannot show on screen to
   `logs/flowba.log` in its data folder: every panic, on any thread, with its
   source location and backtrace, and errors that used to be dropped (title
