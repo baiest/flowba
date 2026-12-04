@@ -228,7 +228,8 @@ impl Screen {
         let Ok(id) = SessionId::new(selected) else {
             return;
         };
-        match self.live.resume(&target.cwd, &id) {
+        let defaults = Preferences::load(&self.prefs_path).session_defaults();
+        match self.live.resume(&target.cwd, &id, defaults) {
             Ok(()) => {
                 app.set_show_activity(false);
                 show_launch(&app, "Sesión reabierta. Escribe tu mensaje.".into(), true);
@@ -394,7 +395,8 @@ impl Screen {
             );
             return;
         }
-        match self.live.start(cwd) {
+        let defaults = Preferences::load(&self.prefs_path).session_defaults();
+        match self.live.start(cwd, defaults) {
             Ok(key) => {
                 app.set_continue_warning("".into());
                 app.set_delete_warning("".into());
@@ -685,6 +687,9 @@ impl Screen {
             return;
         };
         app.set_live_busy(view.busy);
+        app.set_live_mode(view.options.mode.as_str().into());
+        app.set_live_model(view.options.model.as_str().into());
+        app.set_live_effort(view.options.effort.as_str().into());
         app.set_live_can_always(
             view.permission
                 .as_ref()
@@ -915,7 +920,7 @@ fn main() -> Result<(), slint::PlatformError> {
         app: app.as_weak(),
         timeline,
         events: stores.events.clone(),
-        sessions: stores.sessions,
+        sessions: stores.sessions.clone(),
         attention: stores.attention,
         clock: SystemClock,
         rows: Rc::new(VecModel::default()),
@@ -928,9 +933,12 @@ fn main() -> Result<(), slint::PlatformError> {
         hook: HookSetup::from_env(system_env),
         hook_detail: RefCell::default(),
         updates: UpdateFlow::start(Arc::new(GitHubReleases::default()), install.clone(), &data),
-        live: live::LiveSessions::new(Arc::new(ClaudeHost::with_log(Arc::new(ErrorLog::new(
-            logs.join(CLAUDE_LOG_FILE),
-        ))))),
+        live: live::LiveSessions::new(
+            Arc::new(ClaudeHost::with_log(Arc::new(ErrorLog::new(
+                logs.join(CLAUDE_LOG_FILE),
+            )))),
+            stores.sessions.clone(),
+        ),
         prefs_path: data.join(PREFERENCES_FILE),
         finishes: RefCell::default(),
         changes: Arc::new(GitChanges),
@@ -1030,6 +1038,36 @@ fn main() -> Result<(), slint::PlatformError> {
                     id.as_str(),
                     e.message()
                 ));
+            }
+            screen.refresh(false);
+        }
+    });
+    app.on_set_live_option({
+        let screen = screen.clone();
+        move |kind, value| {
+            let Some(app) = screen.app.upgrade() else {
+                return;
+            };
+            let Some(kind) = live::OptionKind::parse(kind.as_str()) else {
+                return;
+            };
+            match screen
+                .live
+                .set_option(app.get_selected_session().as_str(), kind, value.as_str())
+            {
+                // The last choice becomes the default for new sessions.
+                Ok(options) => {
+                    let mut prefs = Preferences::load(&screen.prefs_path);
+                    prefs.set_session_defaults(&options);
+                    if let Err(e) = prefs.save() {
+                        log_error(format!("cannot save the session defaults: {e}"));
+                    }
+                }
+                Err(e) => show_launch(
+                    &app,
+                    format!("No se pudo cambiar la opción: {}", gui::es_host_error(&e)),
+                    false,
+                ),
             }
             screen.refresh(false);
         }

@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use flowba::application::live::{LiveState, PermissionPrompt};
-use flowba::application::ports::{AgentControl, AgentHost, HostError};
-use flowba::domain::{AgentEvent, PermissionAnswer, SessionId};
+use flowba::application::ports::{AgentControl, AgentHost, HostError, SessionStore};
+use flowba::domain::{
+    AgentEvent, EFFORTS, MODELS, PERMISSION_MODES, PermissionAnswer, SessionId, SessionOptions,
+};
 
 struct Entry {
     /// Stands for the session until Claude Code names it (first message).
@@ -17,6 +19,7 @@ struct Entry {
     control: Box<dyn AgentControl>,
     events: Receiver<AgentEvent>,
     state: LiveState,
+    options: SessionOptions,
 }
 
 impl Entry {
@@ -41,26 +44,58 @@ pub struct LiveView {
     /// The tool running now.
     pub tool: Option<String>,
     pub permission: Option<PermissionPrompt>,
+    pub options: SessionOptions,
+}
+
+/// One of the three things the composer's pickers change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionKind {
+    Mode,
+    Model,
+    Effort,
+}
+
+impl OptionKind {
+    pub fn parse(kind: &str) -> Option<Self> {
+        match kind {
+            "mode" => Some(Self::Mode),
+            "model" => Some(Self::Model),
+            "effort" => Some(Self::Effort),
+            _ => None,
+        }
+    }
+
+    fn allowed(self) -> &'static [&'static str] {
+        match self {
+            Self::Mode => &PERMISSION_MODES,
+            Self::Model => &MODELS,
+            Self::Effort => &EFFORTS,
+        }
+    }
 }
 
 pub struct LiveSessions {
     host: Arc<dyn AgentHost>,
+    /// Where each session's options are kept, so a resume runs it the same way.
+    store: Arc<dyn SessionStore>,
     entries: RefCell<Vec<Entry>>,
     next: Cell<u32>,
 }
 
 impl LiveSessions {
-    pub fn new(host: Arc<dyn AgentHost>) -> Self {
+    pub fn new(host: Arc<dyn AgentHost>, store: Arc<dyn SessionStore>) -> Self {
         Self {
             host,
+            store,
             entries: RefCell::default(),
             next: Cell::new(1),
         }
     }
 
     /// Starts a new conversation in `cwd`; returns the key to select it by.
-    pub fn start(&self, cwd: &Path) -> Result<String, HostError> {
-        let handle = self.host.start(cwd, None)?;
+    pub fn start(&self, cwd: &Path, options: SessionOptions) -> Result<String, HostError> {
+        let options = options.sanitized();
+        let handle = self.host.start(cwd, None, &options)?;
         let local = format!("new-{}", self.next.get());
         self.next.set(self.next.get() + 1);
         self.entries.borrow_mut().push(Entry {
@@ -69,6 +104,7 @@ impl LiveSessions {
             control: handle.control,
             events: handle.events,
             state: LiveState::default(),
+            options,
         });
         Ok(local)
     }
@@ -78,13 +114,31 @@ impl LiveSessions {
         self.entries.borrow().iter().any(|e| e.is(session))
     }
 
-    /// Reopens an existing conversation inside Flowba. Its id is known from
+    /// Reopens an existing conversation inside Flowba, with the options it
+    /// last ran with (`fallback` if Flowba never ran it). Its id is known from
     /// the start, so it is selected by that id.
-    pub fn resume(&self, cwd: &Path, session: &SessionId) -> Result<(), HostError> {
+    pub fn resume(
+        &self,
+        cwd: &Path,
+        session: &SessionId,
+        fallback: SessionOptions,
+    ) -> Result<(), HostError> {
         if self.runs(session.as_str()) {
             return Ok(());
         }
-        let handle = self.host.start(cwd, Some(session))?;
+        let options = match self.store.options(session) {
+            Ok(Some(stored)) => stored.sanitized(),
+            Ok(None) => fallback.sanitized(),
+            Err(e) => {
+                crate::log_error(format!(
+                    "cannot read the options of {}: {}",
+                    session.as_str(),
+                    e.message()
+                ));
+                fallback.sanitized()
+            }
+        };
+        let handle = self.host.start(cwd, Some(session), &options)?;
         self.entries.borrow_mut().push(Entry {
             local: session.as_str().to_string(),
             cwd: cwd.to_path_buf(),
@@ -94,6 +148,7 @@ impl LiveSessions {
                 session: Some(session.clone()),
                 ..LiveState::default()
             },
+            options,
         });
         Ok(())
     }
@@ -104,13 +159,37 @@ impl LiveSessions {
         let mut named = Vec::new();
         for entry in self.entries.borrow_mut().iter_mut() {
             while let Ok(event) = entry.events.try_recv() {
-                if let AgentEvent::Started { session } = &event {
-                    named.push((entry.local.clone(), session.clone()));
+                match &event {
+                    AgentEvent::Started { session } => {
+                        named.push((entry.local.clone(), session.clone()));
+                        self.remember(session, &entry.options);
+                    }
+                    AgentEvent::ModeChanged { mode }
+                        if *mode != entry.options.mode
+                            && PERMISSION_MODES.contains(&mode.as_str()) =>
+                    {
+                        entry.options.mode = mode.clone();
+                        if let Some(session) = &entry.state.session {
+                            self.remember(session, &entry.options);
+                        }
+                    }
+                    _ => {}
                 }
                 entry.state.apply(&event);
             }
         }
         named
+    }
+
+    /// Stores a session's options; a failure only costs the next resume them.
+    fn remember(&self, session: &SessionId, options: &SessionOptions) {
+        if let Err(e) = self.store.save_options(session, options) {
+            crate::log_error(format!(
+                "cannot save the options of {}: {}",
+                session.as_str(),
+                e.message()
+            ));
+        }
     }
 
     pub fn view(&self, selected: &str) -> Option<LiveView> {
@@ -124,6 +203,7 @@ impl LiveSessions {
             text: entry.state.text.clone(),
             tool: entry.state.tool.as_ref().map(|(_, s)| s.clone()),
             permission: entry.state.permission.clone(),
+            options: entry.options.clone(),
         })
     }
 
@@ -145,6 +225,45 @@ impl LiveSessions {
             .find(|e| e.is(selected))
             .ok_or(HostError::Closed)?;
         entry.control.interrupt()
+    }
+
+    /// Changes the mode, model or effort of the selected session, on the
+    /// running process and for its next resume. Returns the options now in
+    /// force.
+    pub fn set_option(
+        &self,
+        selected: &str,
+        kind: OptionKind,
+        value: &str,
+    ) -> Result<SessionOptions, HostError> {
+        if !kind.allowed().contains(&value) {
+            return Err(HostError::InvalidOption(value.to_string()));
+        }
+        let mut entries = self.entries.borrow_mut();
+        let entry = entries
+            .iter_mut()
+            .find(|e| e.is(selected))
+            .ok_or(HostError::Closed)?;
+        match kind {
+            OptionKind::Mode => {
+                entry.control.set_permission_mode(value)?;
+                entry.options.mode = value.to_string();
+            }
+            OptionKind::Model => {
+                entry
+                    .control
+                    .set_model(if value.is_empty() { "default" } else { value })?;
+                entry.options.model = value.to_string();
+            }
+            OptionKind::Effort => {
+                entry.control.set_effort(value)?;
+                entry.options.effort = value.to_string();
+            }
+        }
+        if let Some(session) = &entry.state.session {
+            self.remember(session, &entry.options);
+        }
+        Ok(entry.options.clone())
     }
 
     pub fn answer(&self, selected: &str, answer: PermissionAnswer) -> Result<(), HostError> {

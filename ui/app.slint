@@ -142,6 +142,8 @@ global Icons {
     out property <string> error: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z";
     out property <string> sparkle: "M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z";
     out property <string> pause: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z";
+    out property <string> send: "M2.01 21 23 12 2.01 3 2 10l15 2-15 2z";
+    out property <string> stop: "M6 6h12v12H6z";
     out property <string> stacks:"M12 2 2 7l10 5 10-5-10-5zm0 13-7.5-3.75L2 12.5l10 5 10-5-2.5-1.25L12 15zm0 5-7.5-3.75L2 17.5l10 5 10-5-2.5-1.25L12 20z";
 }
 
@@ -629,63 +631,289 @@ component SidebarEntry inherits Rectangle {
     }
 }
 
-// Where the person writes to a session run inside Flowba. Enter sends.
+// Square icon-only button.
+component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> danger;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    property <color> base: danger ? Theme.error : Theme.primary-container;
+    background: touch.pressed ? base.darker(0.15) : touch.has-hover ? base.brighter(0.1) : base;
+    animate background { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.danger ? #690005 : Theme.on-primary-container;
+        commands: root.icon;
+    }
+}
+
+// One value a composer picker offers.
+export struct Choice {
+    value: string,
+    label: string,
+}
+
+// "Title: value" pill under the message box; its choices open above it.
+component PickerPill inherits Rectangle {
+    in property <string> title;
+    in property <string> value-label;
+    in property <bool> open;
+    callback clicked();
+    accessible-role: button;
+    // Only the title, so the current value is not a second element named
+    // like the choice chips.
+    accessible-label: root.title;
+    accessible-action-default => { root.clicked(); }
+    height: 24px;
+    border-radius: 12px;
+    border-width: 1px;
+    background: root.open || touch.has-hover ? Theme.container-high : transparent;
+    border-color: root.open ? Theme.primary.transparentize(0.5) : Theme.outline-variant;
+    animate background, border-color { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 4px;
+        Text {
+            accessible-role: none;
+            text: root.title + ":";
+            color: Theme.outline;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+        Text {
+            accessible-role: none;
+            text: root.value-label;
+            color: Theme.on-surface;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            accessible-role: none;
+            text: root.open ? "▴" : "▾";
+            color: Theme.outline;
+            font-size: 10px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Where the person writes to a session run inside Flowba. Enter sends,
+// Shift+Enter starts a new line; long text wraps and the box grows up to
+// about eight lines, then scrolls.
 component Composer inherits Rectangle {
     in property <bool> busy;
+    // Claude Code's names: "default" (manual) | "acceptEdits" | "plan" | "auto"
+    in property <string> mode;
+    // "" (Claude's default) | "fable" | "opus" | "sonnet" | "haiku"
+    in property <string> model;
+    // "" (Claude's default) | "low" | "medium" | "high" | "xhigh" | "max"
+    in property <string> effort;
     callback send(string);
     callback stop();
+    // kind: "mode" | "model" | "effort"
+    callback set-option(string, string);
 
-    height: 40px;
+    // Which picker shows its choices ("" for none).
+    property <string> open-picker;
+    property <[Choice]> modes: [
+        { value: "default", label: "Manual" },
+        { value: "acceptEdits", label: "Ediciones" },
+        { value: "plan", label: "Plan" },
+        { value: "auto", label: "Auto" },
+    ];
+    property <[Choice]> models: [
+        { value: "", label: "Predeterminado" },
+        { value: "fable", label: "Fable" },
+        { value: "opus", label: "Opus" },
+        { value: "sonnet", label: "Sonnet" },
+        { value: "haiku", label: "Haiku" },
+    ];
+    property <[Choice]> efforts: [
+        { value: "", label: "Predeterminado" },
+        { value: "low", label: "Bajo" },
+        { value: "medium", label: "Medio" },
+        { value: "high", label: "Alto" },
+        { value: "xhigh", label: "Muy alto" },
+        { value: "max", label: "Máx" },
+    ];
+    property <length> max-input-height: 160px;
+
+    function mode-label() -> string {
+        return root.mode == "acceptEdits" ? "Ediciones"
+            : root.mode == "plan" ? "Plan"
+            : root.mode == "auto" ? "Auto"
+            : "Manual";
+    }
+    function model-label() -> string {
+        return root.model == "" ? "Predeterminado"
+            : root.model == "fable" ? "Fable"
+            : root.model == "opus" ? "Opus"
+            : root.model == "sonnet" ? "Sonnet"
+            : root.model == "haiku" ? "Haiku"
+            : root.model;
+    }
+    function effort-label() -> string {
+        return root.effort == "" ? "Predeterminado"
+            : root.effort == "low" ? "Bajo"
+            : root.effort == "medium" ? "Medio"
+            : root.effort == "high" ? "Alto"
+            : root.effort == "xhigh" ? "Muy alto"
+            : root.effort == "max" ? "Máx"
+            : root.effort;
+    }
+    function current() -> string {
+        return root.open-picker == "mode" ? root.mode
+            : root.open-picker == "model" ? root.model
+            : root.effort;
+    }
+    function toggle(picker: string) {
+        root.open-picker = root.open-picker == picker ? "" : picker;
+    }
+    function submit() {
+        if (input.text != "" && !root.busy) {
+            root.send(input.text);
+            input.text = "";
+            flick.content-y = 0;
+        }
+    }
+
     border-radius: 10px;
     background: Theme.container;
     border-width: 1px;
     border-color: input.has-focus ? Theme.primary.transparentize(0.5) : Theme.outline-variant;
 
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 6px;
-        spacing: 8px;
+    VerticalLayout {
+        padding-top: 8px;
+        padding-bottom: 6px;
+        spacing: 6px;
+
+        // The open picker's choices.
+        if root.open-picker != "": HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 4px;
+            alignment: start;
+            for choice in (root.open-picker == "mode" ? root.modes
+                    : root.open-picker == "model" ? root.models
+                    : root.efforts): Chip {
+                label: choice.label;
+                active: root.current() == choice.value;
+                clicked => {
+                    root.set-option(root.open-picker, choice.value);
+                    root.open-picker = "";
+                }
+            }
+        }
+
+        // The message box: wraps instead of widening the window.
         Rectangle {
-            horizontal-stretch: 1;
-            input := TextInput {
-                accessible-role: text-input;
-                accessible-label: "Mensaje";
-                width: parent.width;
+            min-width: 0px;
+            height: min(max(input.preferred-height, 20px), root.max-input-height);
+            flick := Flickable {
+                x: 12px;
+                width: parent.width - 18px;
                 height: parent.height;
-                color: Theme.on-surface;
-                font-size: 13px;
-                vertical-alignment: center;
-                single-line: true;
-                enabled: !root.busy;
-                accepted => {
-                    if (self.text != "") {
-                        root.send(self.text);
-                        self.text = "";
+                content-width: self.width;
+                content-height: max(input.preferred-height, self.height);
+                input := TextInput {
+                    accessible-role: text-input;
+                    accessible-label: "Mensaje";
+                    width: flick.width;
+                    height: max(self.preferred-height, flick.height);
+                    color: Theme.on-surface;
+                    font-size: 13px;
+                    single-line: false;
+                    wrap: word-wrap;
+                    enabled: !root.busy;
+                    key-pressed(event) => {
+                        if (event.text == Key.Return && !event.modifiers.shift) {
+                            root.submit();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    // Keep the cursor in view once the box scrolls.
+                    cursor-position-changed(pos) => {
+                        if (pos.y + flick.content-y < 0px) {
+                            flick.content-y = -pos.y;
+                        } else if (pos.y + flick.content-y + 18px > flick.height) {
+                            flick.content-y = flick.height - pos.y - 18px;
+                        }
                     }
                 }
             }
             if input.text == "": Text {
-                text: root.busy ? "Claude está trabajando…" : "Escríbele a Claude";
+                x: 12px;
+                y: 0px;
+                text: root.busy ? "Claude está trabajando…" : "Escríbele a Claude (Shift+Enter: nueva línea)";
                 color: Theme.outline;
                 font-size: 13px;
-                vertical-alignment: center;
-                width: parent.width;
-                height: parent.height;
             }
         }
-        VerticalLayout {
-            alignment: center;
-            if root.busy: GhostButton {
-                text: "Interrumpir";
-                clicked => { root.stop(); }
+
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 6px;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                PickerPill {
+                    title: "Modo";
+                    value-label: root.mode-label();
+                    open: root.open-picker == "mode";
+                    clicked => { root.toggle("mode"); }
+                }
             }
-            if !root.busy: PrimaryButton {
-                text: "Enviar";
-                clicked => {
-                    if (input.text != "") {
-                        root.send(input.text);
-                        input.text = "";
-                    }
+            VerticalLayout {
+                alignment: center;
+                PickerPill {
+                    title: "Modelo";
+                    value-label: root.model-label();
+                    open: root.open-picker == "model";
+                    clicked => { root.toggle("model"); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                PickerPill {
+                    title: "Esfuerzo";
+                    value-label: root.effort-label();
+                    open: root.open-picker == "effort";
+                    clicked => { root.toggle("effort"); }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                if root.busy: IconButton {
+                    icon: Icons.stop;
+                    label: "Interrumpir";
+                    danger: true;
+                    clicked => { root.stop(); }
+                }
+                if !root.busy: IconButton {
+                    icon: Icons.send;
+                    label: "Enviar";
+                    clicked => { root.submit(); }
                 }
             }
         }
@@ -1900,6 +2128,11 @@ export component AppWindow inherits Window {
     in property <bool> live-busy;
     in property <string> live-permission;
     in property <bool> live-can-always;
+    in property <string> live-mode;
+    in property <string> live-model;
+    in property <string> live-effort;
+    // kind: "mode" | "model" | "effort"; value in Claude Code's names.
+    callback set-live-option(string, string);
     callback send-message(string);
     callback interrupt-live();
     // "allow" | "always" | "deny"
@@ -2583,6 +2816,10 @@ export component AppWindow inherits Window {
             }
             if root.live: Composer {
                 busy: root.live-busy;
+                mode: root.live-mode;
+                model: root.live-model;
+                effort: root.live-effort;
+                set-option(kind, value) => { root.set-live-option(kind, value); }
                 send(text) => { root.send-message(text); }
                 stop => { root.interrupt-live(); }
             }

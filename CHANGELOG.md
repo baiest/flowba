@@ -16,8 +16,18 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   and opens the log in one click. **Ajustes → Datos → Ver registro de
   errores** opens it at any time.
 
+- **Model, effort and mode per session.** Under the message box, three pickers
+  (**Modo**, **Modelo**, **Esfuerzo**) choose how Claude works: Manual,
+  Ediciones, Plan or Auto; Fable, Opus, Sonnet, Haiku or Claude's default; and
+  effort from Bajo to Máx. Changes apply to the running session at once,
+  are kept for when you continue it, and become the default for new
+  sessions. When Claude leaves plan mode by itself, the picker follows.
+
 ### Changed
 - `hook.log` entries use a readable local timestamp instead of milliseconds.
+- **The message box wraps.** Long text no longer widens the window: it wraps,
+  the box grows up to about eight lines and then scrolls. Enter sends,
+  Shift+Enter starts a new line.
 
 ## [0.0.1-beta.4] - 2026-12-03
 

@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::application::normalize::describe_tool;
-use crate::domain::{AgentEvent, PermissionAnswer, SessionId};
+use crate::domain::{AgentEvent, PermissionAnswer, SessionId, SessionOptions};
 
 /// The events one stdout line carries (none for lines Flowba ignores).
 pub fn parse_line(line: &str) -> Vec<AgentEvent> {
@@ -16,6 +16,14 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             .as_str()
             .and_then(|id| SessionId::new(id).ok())
             .map(|session| vec![AgentEvent::Started { session }])
+            .unwrap_or_default(),
+        Some("system") if v["subtype"] == "status" => v["permissionMode"]
+            .as_str()
+            .map(|mode| {
+                vec![AgentEvent::ModeChanged {
+                    mode: mode.to_string(),
+                }]
+            })
             .unwrap_or_default(),
         Some("stream_event") => {
             let delta = &v["event"]["delta"];
@@ -132,6 +140,66 @@ pub fn permission_line(
     };
     json!({"type": "control_response", "response": {
         "subtype": "success", "request_id": request_id, "response": response}})
+    .to_string()
+}
+
+/// The arguments that start `claude` headless for Flowba: stream-json both
+/// ways, permission prompts over stdio, and the session's options.
+pub fn launch_args(resume: Option<&SessionId>, options: &SessionOptions) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--permission-prompt-tool",
+        "stdio",
+    ]
+    .map(String::from)
+    .to_vec();
+    let options = options.sanitized();
+    args.extend(["--permission-mode".into(), options.mode]);
+    if !options.model.is_empty() {
+        args.extend(["--model".into(), options.model]);
+    }
+    if !options.effort.is_empty() {
+        args.extend(["--effort".into(), options.effort]);
+    }
+    if let Some(id) = resume {
+        args.extend(["--resume".into(), id.as_str().to_string()]);
+    }
+    args
+}
+
+/// Changes the effort level of a running session (Claude Code has no
+/// dedicated request; its flag settings take `effortLevel`). Empty goes back
+/// to Claude's default.
+pub fn effort_line(request_id: &str, effort: &str) -> String {
+    let level = if effort.is_empty() {
+        serde_json::Value::Null
+    } else {
+        effort.into()
+    };
+    json!({"type": "control_request", "request_id": request_id,
+           "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": level}}})
+    .to_string()
+}
+
+/// Switches the permission mode (see [`crate::domain::PERMISSION_MODES`]) of
+/// a running session.
+pub fn permission_mode_line(request_id: &str, mode: &str) -> String {
+    json!({"type": "control_request", "request_id": request_id,
+           "request": {"subtype": "set_permission_mode", "mode": mode}})
+    .to_string()
+}
+
+/// Switches the model (an alias such as `opus`, or `default`) of a running
+/// session.
+pub fn model_line(request_id: &str, model: &str) -> String {
+    json!({"type": "control_request", "request_id": request_id,
+           "request": {"subtype": "set_model", "model": model}})
     .to_string()
 }
 

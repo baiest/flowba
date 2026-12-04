@@ -412,6 +412,7 @@ pub fn es_host_error(e: &HostError) -> String {
         HostError::Spawn(e) => format!("no se pudo iniciar Claude Code: {e}"),
         HostError::Closed => "la sesión ya no está en marcha".into(),
         HostError::Io(e) => format!("no se pudo hablar con Claude Code: {e}"),
+        HostError::InvalidOption(v) => format!("opción no disponible: {v}"),
     }
 }
 

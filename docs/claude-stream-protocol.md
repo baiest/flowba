@@ -8,8 +8,14 @@ here was not tested; do not rely on it.
 ```
 claude -p --input-format stream-json --output-format stream-json --verbose
        --include-partial-messages --permission-prompt-tool stdio
-       [--resume <session-id>] [--model <alias>]
+       --permission-mode <mode> [--model <alias>] [--effort <level>]
+       [--resume <session-id>]
 ```
+- Modes Flowba offers: `default` (asks; `manual` is accepted as an alias and
+  reported back as `default`), `acceptEdits`, `plan`, `auto`. Models: `fable`,
+  `opus`, `sonnet`, `haiku` (omitted = Claude's default). Effort: `low`,
+  `medium`, `high`, `xhigh`, `max` (omitted = Claude's default). Built by
+  `claude_stream::launch_args`.
 - `--verbose` is needed for `stream-json` output.
 - Keep **stdin open**: the child serves turns until stdin closes, then exits
   with code 0. Closing stdin is the clean shutdown.
@@ -41,12 +47,27 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   Answers at once with `control_response` (`still_queued: []`); the turn ends
   with a `result` whose `stop_reason` is `null`. The process **stays alive**
   for the next message.
+- Change the permission mode / model of the running session (checked
+  2026-12-04, no message needed, answers `control_response` success):
+  `{"type":"control_request","request_id":"<id>","request":{"subtype":"set_permission_mode","mode":"plan"}}`
+  `{"type":"control_request","request_id":"<id>","request":{"subtype":"set_model","model":"fable"}}`
+  (`"default"` goes back to Claude's own model). A mode change is followed by
+  a `system` / `status` event with the new `permissionMode`.
+- Change the effort: there is **no** `set_effort` (answers
+  `control_response` with `subtype: "error"`, `unsupported_request`); the flag
+  settings take it:
+  `{"type":"control_request","request_id":"<id>","request":{"subtype":"apply_flag_settings","settings":{"effortLevel":"high"}}}`
+  (`null` = Claude's default).
+- A refused control request answers
+  `{"type":"control_response","response":{"subtype":"error","request_id":"<id>","error":"..."}}`;
+  Flowba writes those to `logs/claude.log`.
 
 ## Claude -> Flowba (stdout)
 | `type` | meaning |
 |---|---|
 | `system` / `init` | first event: `session_id`, `cwd`, `tools`, model |
-| `system` / `status`, `hook_*`, `commands_changed` | ignore |
+| `system` / `status` | `permissionMode` is the mode now in force (Claude changes it by itself, e.g. leaving plan mode); other fields ignored |
+| `system` / `hook_*`, `commands_changed` | ignore |
 | `stream_event` | partial output; `event.type` is `message_start`, `content_block_start`, `content_block_delta` (`delta.type` `text_delta` with `text`), `content_block_stop`, `message_delta` (has `stop_reason`), `message_stop` |
 | `assistant` | a complete message; `message.content[]` blocks: `text`, `thinking` (empty text), `tool_use` (`id`, `name`, `input`) |
 | `user` | tool results: `message.content[]` block `tool_result` (`tool_use_id`, `content`, `is_error`) |

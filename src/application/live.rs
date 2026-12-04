@@ -86,6 +86,8 @@ impl LiveState {
                 self.permission = None;
                 self.failed = !ok;
             }
+            // The options live with the process (see `LiveSessions`).
+            AgentEvent::ModeChanged { .. } => {}
             AgentEvent::Exited => {
                 self.busy = false;
                 self.tool = None;

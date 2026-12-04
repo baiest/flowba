@@ -1,9 +1,10 @@
 //! Claude Code's stream-json as events, and what a live session shows.
 
 use flowba::application::live::LiveState;
-use flowba::domain::{AgentEvent, PermissionAnswer, SessionId};
+use flowba::domain::{AgentEvent, PermissionAnswer, SessionId, SessionOptions};
 use flowba::infrastructure::claude_stream::{
-    diagnose_line, interrupt_line, parse_line, permission_line, user_message_line,
+    diagnose_line, effort_line, interrupt_line, launch_args, model_line, parse_line,
+    permission_line, permission_mode_line, user_message_line,
 };
 
 fn fixture() -> Vec<Vec<AgentEvent>> {
@@ -244,4 +245,70 @@ fn lines_worth_logging_are_explained() {
     let clipped = diagnose_line(&long).unwrap();
     assert!(clipped.ends_with('…'));
     assert_eq!(clipped.chars().count(), "unreadable output: ".len() + 301);
+}
+
+#[test]
+fn claude_starts_with_the_session_options() {
+    let options = SessionOptions {
+        model: "opus".into(),
+        effort: "high".into(),
+        mode: "plan".into(),
+    };
+    let args = launch_args(Some(&sid()), &options).join(" ");
+    assert!(args.starts_with("-p --input-format stream-json --output-format stream-json"));
+    assert!(args.contains("--permission-prompt-tool stdio"));
+    assert!(args.contains("--permission-mode plan"));
+    assert!(args.contains("--model opus"));
+    assert!(args.contains("--effort high"));
+    assert!(args.ends_with(&format!("--resume {}", sid().as_str())));
+
+    // Claude's own defaults: no --model, no --effort.
+    let plain = launch_args(None, &SessionOptions::default()).join(" ");
+    assert!(plain.contains("--permission-mode default"));
+    assert!(!plain.contains("--model"));
+    assert!(!plain.contains("--effort"));
+    assert!(!plain.contains("--resume"));
+
+    // Values Flowba does not offer never reach the command line.
+    let odd = SessionOptions {
+        model: "gpt".into(),
+        effort: "extreme".into(),
+        mode: "bypassPermissions".into(),
+    };
+    let odd = launch_args(None, &odd).join(" ");
+    assert!(odd.contains("--permission-mode default"), "{odd}");
+    assert!(!odd.contains("gpt") && !odd.contains("extreme"), "{odd}");
+}
+
+#[test]
+fn option_changes_are_control_requests() {
+    let mode: serde_json::Value =
+        serde_json::from_str(&permission_mode_line("m1", "auto")).unwrap();
+    assert_eq!(mode["type"], "control_request");
+    assert_eq!(mode["request_id"], "m1");
+    assert_eq!(mode["request"]["subtype"], "set_permission_mode");
+    assert_eq!(mode["request"]["mode"], "auto");
+
+    let model: serde_json::Value = serde_json::from_str(&model_line("m2", "fable")).unwrap();
+    assert_eq!(model["request"]["subtype"], "set_model");
+    assert_eq!(model["request"]["model"], "fable");
+
+    let effort: serde_json::Value = serde_json::from_str(&effort_line("m3", "xhigh")).unwrap();
+    assert_eq!(effort["request"]["subtype"], "apply_flag_settings");
+    assert_eq!(effort["request"]["settings"]["effortLevel"], "xhigh");
+    let reset: serde_json::Value = serde_json::from_str(&effort_line("m4", "")).unwrap();
+    assert!(reset["request"]["settings"]["effortLevel"].is_null());
+}
+
+#[test]
+fn claude_reports_its_own_mode_changes() {
+    let line = r#"{"type":"system","subtype":"status","status":null,"permissionMode":"acceptEdits","session_id":"s"}"#;
+    assert_eq!(
+        parse_line(line),
+        vec![AgentEvent::ModeChanged {
+            mode: "acceptEdits".into()
+        }]
+    );
+    let no_mode = r#"{"type":"system","subtype":"status","status":"compacting"}"#;
+    assert!(parse_line(no_mode).is_empty());
 }
