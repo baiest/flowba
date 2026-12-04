@@ -144,6 +144,8 @@ global Icons {
     out property <string> pause: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z";
     out property <string> send: "M2.01 21 23 12 2.01 3 2 10l15 2-15 2z";
     out property <string> stop: "M6 6h12v12H6z";
+    out property <string> fork: "M14 4l2.29 2.29-2.88 2.88 1.42 1.42 2.88-2.88L20 10V4zm-4 0H4v6l2.29-2.29 4.71 4.7V20h2v-8.41l-5.29-5.3z";
+    out property <string> check: "M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
     out property <string> stacks:"M12 2 2 7l10 5 10-5-10-5zm0 13-7.5-3.75L2 12.5l10 5 10-5-2.5-1.25L12 15zm0 5-7.5-3.75L2 17.5l10 5 10-5-2.5-1.25L12 20z";
 }
 
@@ -469,11 +471,47 @@ component AllSessionsEntry inherits Rectangle {
     }
 }
 
+// The branch a session works on: a fork icon and its name.
+component BranchTag inherits Rectangle {
+    in property <string> branch;
+    accessible-role: text;
+    accessible-label: "Rama " + root.branch;
+    border-radius: 4px;
+    background: Theme.secondary.transparentize(0.85);
+    border-width: 1px;
+    border-color: Theme.secondary.transparentize(0.7);
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        spacing: 4px;
+        VerticalLayout {
+            alignment: center;
+            Icon { commands: Icons.fork; width: 12px; height: 12px; fill: Theme.secondary; }
+        }
+        Text {
+            accessible-role: none;
+            text: root.branch;
+            color: Theme.secondary;
+            font-family: Theme.mono;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
 component MenuItem inherits Rectangle {
     in property <string> title;
     in property <string> detail;
+    // A setting that is on or off: draws a check box before the title.
+    in property <bool> checkable;
+    in property <bool> checked;
     callback clicked();
     accessible-role: button;
+    accessible-checkable: checkable;
+    accessible-checked: checked;
     accessible-label: root.title;
     accessible-description: root.detail;
     accessible-action-default => { root.clicked(); }
@@ -486,11 +524,29 @@ component MenuItem inherits Rectangle {
     VerticalLayout {
         padding: 8px;
         spacing: 2px;
-        Text {
-            text: root.title;
-            color: Theme.on-surface;
-            font-size: 12px;
-            font-weight: 500;
+        HorizontalLayout {
+            spacing: 6px;
+            if root.checkable: Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: root.checked ? Theme.primary : Theme.outline;
+                background: root.checked ? Theme.primary.transparentize(0.8) : transparent;
+                if root.checked: Icon {
+                    commands: Icons.check;
+                    width: 12px;
+                    height: 12px;
+                    fill: Theme.primary;
+                }
+            }
+            Text {
+                text: root.title;
+                color: Theme.on-surface;
+                font-size: 12px;
+                font-weight: 500;
+                horizontal-stretch: 1;
+            }
         }
         Text {
             text: root.detail;
@@ -563,7 +619,9 @@ component NewSessionEntry inherits Rectangle {
                 }
                 Rectangle { height: 1px; background: Theme.outline-variant; }
                 MenuItem {
-                    title: (root.isolate ? "☑" : "☐") + " Rama propia al cambiar código";
+                    title: "Rama propia al cambiar código";
+                    checkable: true;
+                    checked: root.isolate;
                     detail: root.isolate
                         ? "En un repositorio git, cuando Claude empieza a cambiar código abre una rama y carpeta propias, con el nombre de la tarea."
                         : "Las sesiones trabajan en la carpeta del proyecto.";
@@ -2605,7 +2663,7 @@ export component AppWindow inherits Window {
                 Rectangle { horizontal-stretch: 1; }
                 if root.detail-branch != "": VerticalLayout {
                     alignment: center;
-                    Tag { label: "⑂ " + root.detail-branch; tone: Theme.secondary; }
+                    BranchTag { branch: root.detail-branch; }
                 }
             }
 

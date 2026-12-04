@@ -150,7 +150,7 @@ Start a **new** Claude Code session in the test project.
       folder without git it says so instead of failing.
 - [ ] **Nueva sesión** in a git folder: no branch yet. Ask a question: still
       none. Ask for a code change: before editing, Claude opens a branch
-      named after the task (`worktree-<task>`); the session shows a **⑂**
+      named after the task (`worktree-<task>`); the session shows a branch
       tag and stays under its project; `git worktree list` shows
       `.claude/worktrees/<task>`, and `git status` in the main checkout stays
       clean.
