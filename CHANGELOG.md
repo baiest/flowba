@@ -12,6 +12,15 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   soon as the turn ends. **Enviar ya** stops the turn so it goes now; the
   cross takes a message out of the queue.
 
+### Fixed
+- **A card and its session say the same thing.** A Claude Desktop plan no
+  longer shows a step still under way after the turn ended (its app checks
+  it off without telling anyone; Flowba now does the same). "Tú:" skips the
+  messages your tools add (`<task-notification>`, `<system-reminder>`...)
+  and shows what you typed. Links and marks in the card's line read as
+  text. A closed session says "Cerrada" and keeps its last message instead
+  of "En pausa" over "Cerrada".
+
 ## [0.0.1-beta.5] - 2026-12-04
 
 ### Added

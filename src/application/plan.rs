@@ -44,6 +44,9 @@ pub struct Step {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
     pub steps: Vec<Step>,
+    /// Kept with Claude Desktop's `update_plan`, whose app checks off the
+    /// step under way when the turn ends (no tool call says so).
+    pub ends_with_turn: bool,
 }
 
 /// Whether a tool is one that keeps the step list.
@@ -64,6 +67,22 @@ impl Plan {
             .count()
     }
 
+    /// The session's turn ended. A Claude Desktop plan's step under way is
+    /// done then; other tools say it themselves. Returns whether it changed.
+    pub fn turn_ended(&mut self) -> bool {
+        if !self.ends_with_turn {
+            return false;
+        }
+        let mut changed = false;
+        for step in &mut self.steps {
+            if step.status == StepStatus::Active {
+                step.status = StepStatus::Done;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Applies one finished call of a plan tool. `response` is the tool's
     /// result (`TaskCreate` gives the new step's id there). Returns whether
     /// the plan changed.
@@ -72,6 +91,7 @@ impl Plan {
         match tool {
             "TodoWrite" => {
                 if let Some(todos) = input.get("todos").and_then(Value::as_array) {
+                    self.ends_with_turn = false;
                     self.steps = list(todos, "content");
                 }
             }
@@ -111,7 +131,10 @@ impl Plan {
                     }
                 }
             }
-            t if is_update_plan(t) => self.update_plan(input),
+            t if is_update_plan(t) => {
+                self.ends_with_turn = true;
+                self.update_plan(input);
+            }
             _ => {}
         }
         *self != before

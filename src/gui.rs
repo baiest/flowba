@@ -169,6 +169,9 @@ pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
 
 /// The activity and what it acts on: "Ejecutando cargo test".
 pub fn es_doing(card: &SessionCard) -> String {
+    if card.status == SessionStatus::Done && card.need != Need::WaitsForYou {
+        return "Cerrada".to_string();
+    }
     let label = card.activity.label_es();
     match &card.doing_object {
         Some(object) => format!("{label} {object}"),

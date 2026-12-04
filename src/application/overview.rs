@@ -172,6 +172,46 @@ pub fn display_title(session: &Session, timeline: &Timeline) -> String {
         .unwrap_or_else(|| format!("sesión {}", short_id(&session.id)))
 }
 
+/// A prompt the person did not type: a tagged message their tools add to
+/// the conversation (`<task-notification>`, `<system-reminder>`, a slash
+/// command's `<command-name>`...).
+pub fn is_injected(prompt: &str) -> bool {
+    let Some(rest) = prompt.trim_start().strip_prefix('<') else {
+        return false;
+    };
+    let name_len = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .unwrap_or(rest.len());
+    name_len > 0 && matches!(rest[name_len..].chars().next(), Some('>' | ' '))
+}
+
+/// Markdown read as plain text: `[text](url)` keeps the text; `**`, `__` and
+/// backticks go.
+pub fn plain_text(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut rest = markdown;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let link = after.find("](").and_then(|close| {
+            let url = &after[close + 2..];
+            url.find(')').map(|end| (close, close + 2 + end + 1))
+        });
+        match link {
+            Some((close, next)) if !after[..close].contains('[') => {
+                out.push_str(&after[..close]);
+                rest = &after[next..];
+            }
+            _ => {
+                out.push('[');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("**", "").replace("__", "").replace('`', "")
+}
+
 fn first_line(text: &str) -> &str {
     text.lines()
         .map(str::trim)
@@ -196,7 +236,7 @@ fn need_of(session: &Session, pending: u32) -> Need {
 }
 
 fn headline(session: &Session, need: Need, waiting_on: Option<&AttentionItem>) -> String {
-    let detail = |text: &str| truncate(first_line(text), HEADLINE_DETAIL_MAX_CHARS);
+    let detail = |text: &str| truncate(&plain_text(first_line(text)), HEADLINE_DETAIL_MAX_CHARS);
     let last = session.digest.last_message.as_deref().map(detail);
     match need {
         Need::WaitsForYou => match waiting_on {
@@ -212,7 +252,8 @@ fn headline(session: &Session, need: Need, waiting_on: Option<&AttentionItem>) -
         },
         // The activity and `doing_object` say it.
         Need::Working => String::new(),
-        Need::Idle if session.status == SessionStatus::Done => "Cerrada".to_string(),
+        // The activity says it is closed; what it left is still worth a line.
+        Need::Idle if session.status == SessionStatus::Done => last.unwrap_or_default(),
         Need::Idle => match last {
             Some(text) => format!("Lista · {text}"),
             None => "En pausa".to_string(),
@@ -295,12 +336,13 @@ pub fn build_cards(
             .or_insert(entry.tool.as_deref());
         latest.entry(&entry.session_id).or_insert(entry);
         if entry.kind == EntryKind::Prompt {
-            asked.entry(&entry.session_id).or_insert(
-                entry
-                    .description
-                    .strip_prefix("Prompt: ")
-                    .unwrap_or(&entry.description),
-            );
+            let text = entry
+                .description
+                .strip_prefix("Prompt: ")
+                .unwrap_or(&entry.description);
+            if !is_injected(text) {
+                asked.entry(&entry.session_id).or_insert(text);
+            }
         }
     }
 
@@ -335,7 +377,7 @@ pub fn build_cards(
             // Not when the title already is that message.
             let asked = asked
                 .get(&s.id)
-                .map(|a| truncate(first_line(a), HEADLINE_DETAIL_MAX_CHARS))
+                .map(|a| truncate(&plain_text(first_line(a)), HEADLINE_DETAIL_MAX_CHARS))
                 .filter(|a| a.trim() != title.trim());
             SessionCard {
                 id: s.id.clone(),

@@ -5,7 +5,7 @@ mod common;
 use flowba::application::normalize::normalize;
 use flowba::application::overview::{
     Activity, ActivitySummary, FinishNotifier, Need, activity_text_es, apply_worktrees,
-    build_cards, filter_cards, same_folder, summarize_latest_turn,
+    build_cards, filter_cards, is_injected, plain_text, same_folder, summarize_latest_turn,
 };
 use flowba::application::timeline::Timeline;
 use flowba::domain::{
@@ -114,6 +114,12 @@ fn headlines_say_what_each_session_needs() {
         ),
         session("pause", "api", SessionStatus::Waiting, T0),
         session("closed", "api", SessionStatus::Done, T0),
+        with_message(
+            session("closed-said", "api", SessionStatus::Done, T0),
+            "Abrí [el PR #24](https://x/pull/24) con **todo** en `develop`",
+            T0,
+            Some(T0 + 1),
+        ),
     ];
     let items = [
         attention(
@@ -140,7 +146,13 @@ fn headlines_say_what_each_session_needs() {
     );
     assert_eq!(card_of(&cards, "seen").headline, "Lista · Hecho");
     assert_eq!(card_of(&cards, "pause").headline, "En pausa");
-    assert_eq!(card_of(&cards, "closed").headline, "Cerrada");
+    // The activity line says it is closed; the headline keeps what it left.
+    assert_eq!(card_of(&cards, "closed").headline, "");
+    assert_eq!(
+        card_of(&cards, "closed-said").headline,
+        "Abrí el PR #24 con todo en develop",
+        "markdown read as plain text"
+    );
 }
 
 #[test]
@@ -464,4 +476,49 @@ fn a_session_in_a_worktree_stays_under_its_project_with_its_branch() {
 fn folders_compare_across_slashes_and_trailing_separators() {
     assert!(same_folder("C:/dev/app", r"C:\dev\app\"));
     assert!(!same_folder("C:/dev/app", "C:/dev/app2"));
+}
+
+#[test]
+fn prompts_the_person_did_not_type_are_not_what_they_asked() {
+    assert!(is_injected(
+        "<task-notification>
+<task-id>x</task-id>"
+    ));
+    assert!(is_injected("  <system-reminder>hi</system-reminder>"));
+    assert!(is_injected("<command-name>/compact</command-name>"));
+    assert!(is_injected("<side-sessions-event kind=\"x\">"));
+    assert!(!is_injected("arregla el login"));
+    assert!(!is_injected("< 3 errores"));
+    assert!(!is_injected("<>"));
+
+    let mut timeline = Timeline::default();
+    for (id, text) in [
+        (1, "Arregla el login"),
+        (
+            2,
+            "<task-notification>
+<status>completed</status>",
+        ),
+        (
+            3,
+            "<system-reminder>
+note</system-reminder>",
+        ),
+    ] {
+        timeline.apply(&Event {
+            id: EventId(id),
+            data: normalize(&common::prompt("s", text), T0 + id * 1_000).unwrap(),
+        });
+    }
+    let mut s = session("s", "api", SessionStatus::Waiting, T0 + 3_000);
+    s.digest.title = Some("Login".into());
+    let card = &build_cards(&[s], &timeline, &[], NOW)[0];
+    assert_eq!(card.asked.as_deref(), Some("Arregla el login"));
+}
+
+#[test]
+fn plain_text_keeps_link_text_and_drops_marks() {
+    assert_eq!(plain_text("ver [#24](https://x/24) ya"), "ver #24 ya");
+    assert_eq!(plain_text("**ok** `cargo test`"), "ok cargo test");
+    assert_eq!(plain_text("a [b] c [d](e"), "a [b] c [d](e");
 }
