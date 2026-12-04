@@ -14,6 +14,9 @@
 
 use std::collections::HashMap;
 
+use serde_json::Value;
+
+use super::plan::{Plan, is_plan_tool};
 use crate::domain::{Event, EventKind, Millis, Origin, SessionId};
 
 const TITLE_MAX_CHARS: usize = 48;
@@ -111,6 +114,8 @@ pub struct Timeline {
     last_of_session: HashMap<SessionId, usize>,
     waiting: HashMap<SessionId, Vec<usize>>,
     titles: HashMap<SessionId, String>,
+    /// Each session's step list (see [`super::plan`]).
+    plans: HashMap<SessionId, Plan>,
 }
 
 impl Timeline {
@@ -121,6 +126,11 @@ impl Timeline {
 
     pub fn newest_first(&self) -> impl Iterator<Item = &TimelineEntry> {
         self.entries.iter().rev()
+    }
+
+    /// The session's step list, if Claude keeps one.
+    pub fn plan(&self, id: &SessionId) -> Option<&Plan> {
+        self.plans.get(id).filter(|p| !p.steps.is_empty())
     }
 
     /// Short title for a session: the start of its first prompt.
@@ -143,6 +153,7 @@ impl Timeline {
             })
             .collect();
         let had_title = self.titles.remove(session).is_some();
+        self.plans.remove(session);
         if next == self.entries.len() && !had_title {
             return false;
         }
@@ -176,8 +187,9 @@ impl Timeline {
     /// Applies one event; returns whether anything visible changed.
     pub fn apply(&mut self, event: &Event) -> bool {
         let d = &event.data;
+        let plan_changed = self.track_plan(event);
         let at = d.occurred_at;
-        match &d.kind {
+        let changed = match &d.kind {
             EventKind::PermissionRequested => {
                 let idx = self.push(event, EntryKind::Permission, EntryStatus::Waiting);
                 self.waiting
@@ -234,7 +246,36 @@ impl Timeline {
                 }
                 true
             }
+        };
+        changed || plan_changed
+    }
+
+    /// A finished call of a step-list tool updates the session's plan.
+    fn track_plan(&mut self, event: &Event) -> bool {
+        let d = &event.data;
+        // A new request after a finished plan starts from a clean slate.
+        if d.kind == EventKind::PromptSubmitted {
+            let finished = self
+                .plans
+                .get(&d.session_id)
+                .is_some_and(|p| p.done() == p.steps.len());
+            return finished && self.plans.remove(&d.session_id).is_some();
         }
+        if d.kind != EventKind::ToolFinished {
+            return false;
+        }
+        let Some(tool) = d.tool_name.as_deref().filter(|t| is_plan_tool(t)) else {
+            return false;
+        };
+        let Ok(raw) = serde_json::from_str::<Value>(&d.raw_json) else {
+            return false;
+        };
+        let input = raw.get("tool_input").cloned().unwrap_or(Value::Null);
+        self.plans.entry(d.session_id.clone()).or_default().apply(
+            tool,
+            &input,
+            raw.get("tool_response"),
+        )
     }
 
     fn push(&mut self, event: &Event, kind: EntryKind, status: EntryStatus) -> usize {

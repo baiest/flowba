@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use flowba::application::overview::{Need, SessionCard, display_title, short_id};
+use flowba::application::plan::Step;
 use flowba::application::ports::{HostError, WorktreeError};
 use flowba::application::timeline::{EntryKind, EntryStatus, Timeline, TimelineEntry};
 use flowba::application::update::UpdateError;
@@ -22,7 +23,9 @@ use flowba::infrastructure::terminal::{ClaudeLaunch, LaunchError, claude_command
 use flowba::infrastructure::updater::StartUpdateError;
 use slint::{Model, VecModel};
 
-use crate::{AttentionRow, ChangeFile, DiffRow, FolderRow, SidebarRow, SubagentRow, TimelineRow};
+use crate::{
+    AttentionRow, ChangeFile, DiffRow, FolderRow, PlanStep, SidebarRow, SubagentRow, TimelineRow,
+};
 use flowba::application::changes::{ChangeKind, ChangesError, FileChange, LineKind};
 use flowba::application::live::{Subagent, SubagentStatus};
 
@@ -151,8 +154,47 @@ pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
             pending: i32::try_from(c.pending).unwrap_or(i32::MAX),
             cwd: c.cwd.as_str().into(),
             branch: c.branch.clone().unwrap_or_default().into(),
+            doing: es_doing(c).into(),
+            doing_for: c.doing_for.map(es_elapsed).unwrap_or_default().into(),
+            asked: c.asked.clone().unwrap_or_default().into(),
+            step1: plan_step(c.steps.first()),
+            step2: plan_step(c.steps.get(1)),
+            step3: plan_step(c.steps.get(2)),
+            step4: plan_step(c.steps.get(3)),
+            plan_done: i32::try_from(c.plan_done).unwrap_or(i32::MAX),
+            plan_total: i32::try_from(c.plan_total).unwrap_or(i32::MAX),
         })
         .collect()
+}
+
+/// The activity and what it acts on: "Ejecutando cargo test".
+pub fn es_doing(card: &SessionCard) -> String {
+    let label = card.activity.label_es();
+    match &card.doing_object {
+        Some(object) => format!("{label} {object}"),
+        None => label.to_string(),
+    }
+}
+
+/// "45 s", "8 min", "1 h 5 min".
+pub fn es_elapsed(ms: i64) -> String {
+    let secs = ms.max(0) / 1000;
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min", secs / 60),
+        _ => match (secs / 3600, secs % 3600 / 60) {
+            (h, 0) => format!("{h} h"),
+            (h, m) => format!("{h} h {m} min"),
+        },
+    }
+}
+
+fn plan_step(step: Option<&Step>) -> PlanStep {
+    step.map(|s| PlanStep {
+        text: s.text.as_str().into(),
+        status: s.status.as_ui().into(),
+    })
+    .unwrap_or_default()
 }
 
 /// The sidebar: one row per folder, in the order of its most urgent session.
@@ -1097,11 +1139,20 @@ mod tests {
         assert_eq!(rows[0].ago, "hace 1 min");
         assert_eq!(rows[1].title, "arregla los tests");
         assert_eq!(rows[1].need, "working");
-        assert!(
-            rows[1].headline.starts_with("Trabajando"),
-            "{}",
-            rows[1].headline
-        );
+        assert_eq!(rows[1].headline, "", "working: the doing line says it");
+        assert!(!rows[1].doing.is_empty());
+        assert_eq!(rows[1].asked, "", "same as the title: not repeated");
+        assert_eq!(rows[1].plan_total, 0);
+        assert_eq!(rows[1].step1.text, "", "no plan, no steps");
+    }
+
+    #[test]
+    fn elapsed_time_reads_short() {
+        assert_eq!(es_elapsed(45_000), "45 s");
+        assert_eq!(es_elapsed(8 * 60_000 + 30_000), "8 min");
+        assert_eq!(es_elapsed(3_600_000), "1 h");
+        assert_eq!(es_elapsed(3_900_000), "1 h 5 min");
+        assert_eq!(es_elapsed(-5), "0 s");
     }
 
     #[test]

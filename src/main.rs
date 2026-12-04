@@ -927,7 +927,9 @@ impl Screen {
         app.set_compose_folder_title(compose_title.into());
         let visible = filter_cards(&cards, &app.get_search());
         gui::sync_in_place(&self.folders, gui::folder_rows(&visible));
-        gui::sync_in_place(&self.sidebar, gui::folder_cards(&visible, &folder));
+        let tiles = gui::folder_cards(&visible, &folder);
+        app.set_cards_with_plan(tiles.iter().any(|t| t.plan_total > 0));
+        gui::sync_in_place(&self.sidebar, tiles);
         self.show_detail(&app, &cards, &timeline);
         self.keep_dirty_fresh(&app);
         let counts = gui::status_counts(&sessions);

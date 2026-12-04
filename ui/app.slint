@@ -7,6 +7,12 @@ import { ListView, ScrollView } from "std-widgets.slint";
 
 // status: "active" | "waiting" | "error" | "done"
 // need: "needs-you" | "finished" | "working" | "idle"
+// One step of a session's plan. status: done | active | pending.
+export struct PlanStep {
+    text: string,
+    status: string,
+}
+
 export struct SidebarRow {
     title: string,
     project: string,
@@ -27,6 +33,19 @@ export struct SidebarRow {
     cwd: string,
     // Its own git branch ("" when it works in the project folder).
     branch: string,
+    // The activity and what it acts on ("Ejecutando cargo test").
+    doing: string,
+    // How long that has been going ("8 min"), while it works.
+    doing-for: string,
+    // The person's latest message to it.
+    asked: string,
+    // Up to four steps of its plan around the one under way (text "" = none).
+    step1: PlanStep,
+    step2: PlanStep,
+    step3: PlanStep,
+    step4: PlanStep,
+    plan-done: int,
+    plan-total: int,
 }
 
 // A project folder in the sidebar.
@@ -713,6 +732,57 @@ component FolderEntry inherits Rectangle {
 }
 
 // One session in the grid: what it does, what it needs, where it works.
+// A plan step on a card: a check when done, a turning dot while under way,
+// an empty ring when still to do.
+component PlanStepLine inherits HorizontalLayout {
+    in property <PlanStep> step;
+    // The session is working: the active step's dot turns.
+    in property <bool> live;
+    spacing: 7px;
+    height: 17px;
+    property <bool> done: step.status == "done";
+    property <bool> active: step.status == "active";
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 6px;
+        border-width: root.done ? 0px : 1.5px;
+        border-color: root.active ? Theme.primary : Theme.outline;
+        background: root.done ? Theme.primary.transparentize(0.75) : transparent;
+        if root.done: Path {
+            width: 9px;
+            height: 9px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            fill: Theme.primary;
+            commands: Icons.check;
+        }
+        if root.active: Rectangle {
+            property <angle> turn: root.live ? Math.mod(animation-tick() / 1ms, 1200) / 1200 * 360deg : 0deg;
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.primary;
+            x: parent.width / 2 + 3.5px * cos(turn) - self.width / 2;
+            y: parent.height / 2 + 3.5px * sin(turn) - self.height / 2;
+        }
+    }
+    Text {
+        accessible-role: none;
+        text: root.step.text;
+        color: root.active ? Theme.on-surface
+            : root.done ? Theme.outline
+            : Theme.on-surface-variant;
+        font-size: 11.5px;
+        font-weight: root.active ? 600 : 400;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+}
+
 component SessionTile inherits Rectangle {
     in property <SidebarRow> entry;
     // Which folder it is in: shown when the grid mixes folders.
@@ -720,10 +790,12 @@ component SessionTile inherits Rectangle {
     callback clicked();
     accessible-role: button;
     accessible-label: "Abrir sesión " + entry.title;
-    accessible-description: entry.label;
+    accessible-description: entry.doing;
     accessible-action-default => { root.clicked(); }
 
     property <bool> calling: entry.need == "needs-you";
+    property <bool> working: entry.need == "working";
+    clip: true;
     border-radius: 10px;
     border-width: 1px;
     border-color: calling ? Theme.tertiary.transparentize(0.3)
@@ -755,14 +827,28 @@ component SessionTile inherits Rectangle {
                     font-weight: 600;
                     overflow: elide;
                 }
-                Text {
-                    accessible-role: none;
-                    text: entry.label;
-                    color: entry.need == "needs-you" ? Theme.tertiary
-                        : entry.activity == "error" ? Theme.error
-                        : Theme.on-surface-variant;
-                    font-size: 11px;
-                    overflow: elide;
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    Text {
+                        accessible-role: none;
+                        text: entry.doing;
+                        color: entry.need == "needs-you" ? Theme.tertiary
+                            : entry.activity == "error" ? Theme.error
+                            : root.working ? Theme.primary
+                            : Theme.on-surface-variant;
+                        font-size: 11px;
+                        overflow: elide;
+                        horizontal-stretch: 0;
+                    }
+                    // How long, never cut by a long command.
+                    if entry.doing-for != "": Text {
+                        accessible-role: none;
+                        text: "· " + entry.doing-for;
+                        color: Theme.outline;
+                        font-size: 11px;
+                        horizontal-stretch: 0;
+                    }
                 }
             }
             Rectangle { horizontal-stretch: 1; }
@@ -778,9 +864,56 @@ component SessionTile inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        // What it said or needs, two lines at most.
-        Rectangle {
-            height: 34px;
+        // What the person last asked it.
+        if entry.asked != "": HorizontalLayout {
+            spacing: 5px;
+            Text {
+                text: "Tú:";
+                color: Theme.outline;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+            Text {
+                text: entry.asked;
+                color: Theme.on-surface-variant;
+                font-size: 11.5px;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        // Its plan: where it is and what is left.
+        if entry.plan-total > 0: VerticalLayout {
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    height: 3px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 1.5px;
+                    background: Theme.outline-variant;
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * entry.plan-done / max(1, entry.plan-total);
+                        border-radius: 1.5px;
+                        background: Theme.primary;
+                    }
+                }
+                Text {
+                    text: entry.plan-done + "/" + entry.plan-total;
+                    color: Theme.outline;
+                    font-family: Theme.mono;
+                    font-size: 10.5px;
+                }
+            }
+            if entry.step1.text != "": PlanStepLine { step: entry.step1; live: root.working; }
+            if entry.step2.text != "": PlanStepLine { step: entry.step2; live: root.working; }
+            if entry.step3.text != "": PlanStepLine { step: entry.step3; live: root.working; }
+            if entry.step4.text != "": PlanStepLine { step: entry.step4; live: root.working; }
+        }
+        // What it said or needs, two lines at most (one under a plan).
+        if entry.headline != "": Rectangle {
+            height: entry.plan-total > 0 ? 17px : 34px;
             clip: true;
             Text {
                 y: 0;
@@ -2376,6 +2509,8 @@ export component AppWindow inherits Window {
 
     // The cards of the selected folder (every folder when none is selected).
     in property <[SidebarRow]> sidebar;
+    // Some card shows a plan: the grid makes room for it.
+    in property <bool> cards-with-plan;
     in property <[FolderRow]> folders;
     // "" shows every folder's sessions.
     in-out property <string> selected-folder;
@@ -3118,7 +3253,7 @@ export component AppWindow inherits Window {
                 property <length> gap: 12px;
                 property <int> columns: max(1, floor((self.visible-width + gap) / (280px + gap)));
                 property <length> tile-width: (self.visible-width - (columns - 1) * gap) / columns;
-                property <length> tile-height: 150px;
+                property <length> tile-height: root.cards-with-plan ? 236px : 170px;
                 content-height: ceil(root.sidebar.length / columns) * (tile-height + gap);
                 for card[i] in root.sidebar: SessionTile {
                     x: Math.mod(i, grid.columns) * (grid.tile-width + grid.gap);
