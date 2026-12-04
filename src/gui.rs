@@ -18,8 +18,9 @@ use flowba::infrastructure::terminal::{ClaudeLaunch, LaunchError, claude_command
 use flowba::infrastructure::updater::StartUpdateError;
 use slint::{Model, VecModel};
 
-use crate::{AttentionRow, ChangeFile, DiffRow, SidebarRow, TimelineRow};
+use crate::{AttentionRow, ChangeFile, DiffRow, SidebarRow, SubagentRow, TimelineRow};
 use flowba::application::changes::{ChangeKind, ChangesError, FileChange, LineKind};
+use flowba::application::live::{Subagent, SubagentStatus};
 
 pub const GLOBAL_TITLE: &str = "Timeline global";
 
@@ -555,6 +556,64 @@ pub fn sync_timeline(model: &VecModel<TimelineRow>, rows: Vec<TimelineRow>) {
 }
 
 /// Same length: update rows in place; otherwise replace.
+/// A sub-agent's card: its activity while it runs, the first line of its
+/// report once done, and how much it did.
+pub fn subagent_row(agent: &Subagent) -> SubagentRow {
+    let status = match agent.status {
+        SubagentStatus::Running => "running",
+        SubagentStatus::Done => "done",
+        SubagentStatus::Failed => "failed",
+    };
+    let activity = match agent.status {
+        SubagentStatus::Running => agent.activity.clone(),
+        _ => first_line(&agent.summary),
+    };
+    SubagentRow {
+        description: agent.description.clone().into(),
+        kind: agent.kind.clone().into(),
+        status: status.into(),
+        activity: activity.into(),
+        text: first_line(&agent.last_text).into(),
+        detail: subagent_detail(agent.tool_uses, agent.duration_ms, agent.tokens).into(),
+    }
+}
+
+/// "3 herramientas · 12 s · 38k tokens" (parts that are zero are left out).
+pub fn subagent_detail(tool_uses: u32, duration_ms: u64, tokens: u64) -> String {
+    let mut parts = Vec::new();
+    if tool_uses > 0 {
+        parts.push(if tool_uses == 1 {
+            "1 herramienta".to_string()
+        } else {
+            format!("{tool_uses} herramientas")
+        });
+    }
+    if duration_ms > 0 {
+        let secs = duration_ms / 1000;
+        parts.push(if secs >= 60 {
+            format!("{} min {} s", secs / 60, secs % 60)
+        } else {
+            format!("{secs} s")
+        });
+    }
+    if tokens > 0 {
+        parts.push(if tokens >= 1000 {
+            format!("{}k tokens", tokens / 1000)
+        } else {
+            format!("{tokens} tokens")
+        });
+    }
+    parts.join(" · ")
+}
+
+fn first_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+
 pub fn sync_in_place<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
     if model.row_count() == rows.len() {
         patch(model, &rows, 0);
@@ -839,6 +898,38 @@ mod tests {
         assert!(es_update_error(&UpdateError::Network("timeout".into())).contains("sin conexión"));
         assert!(es_launch_error(&LaunchError::ClaudeNotFound).contains("instala Claude Code"));
         assert!(es_start_update_error(&StartUpdateError::NotInstalled).contains("instalador"));
+    }
+
+    #[test]
+    fn subagent_cards_say_how_far_it_got() {
+        assert_eq!(subagent_detail(0, 0, 0), "");
+        assert_eq!(
+            subagent_detail(1, 4_080, 444),
+            "1 herramienta · 4 s · 444 tokens"
+        );
+        assert_eq!(
+            subagent_detail(12, 95_000, 44_644),
+            "12 herramientas · 1 min 35 s · 44k tokens"
+        );
+        let mut agent = Subagent {
+            id: "t1".into(),
+            description: "count files".into(),
+            kind: "general-purpose".into(),
+            activity: "Finding *".into(),
+            tool_uses: 1,
+            tokens: 0,
+            duration_ms: 0,
+            last_text: "\n2\nmore".into(),
+            status: SubagentStatus::Running,
+            summary: String::new(),
+        };
+        let row = subagent_row(&agent);
+        assert_eq!(row.status, "running");
+        assert_eq!(row.activity, "Finding *");
+        assert_eq!(row.text, "2");
+        agent.status = SubagentStatus::Done;
+        agent.summary = "There are 2 files.\nDetails...".into();
+        assert_eq!(subagent_row(&agent).activity, "There are 2 files.");
     }
 
     #[test]

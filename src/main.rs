@@ -141,6 +141,7 @@ struct Screen {
     change_data: RefCell<Vec<FileChange>>,
     /// The diff of the change a permission asks for, and whose it is.
     perm_lines: Rc<VecModel<DiffRow>>,
+    subagents: Rc<VecModel<SubagentRow>>,
     perm_shown: RefCell<String>,
     /// The file whose diff is shown, so a refresh keeps it.
     change_path: RefCell<String>,
@@ -684,6 +685,7 @@ impl Screen {
             app.set_draft(false);
             app.set_live_busy(false);
             app.set_live_permission("".into());
+            gui::sync_in_place(&self.subagents, Vec::new());
             return;
         };
         app.set_live_busy(view.busy);
@@ -702,6 +704,18 @@ impl Screen {
                 .map(|p| p.summary.clone())
                 .unwrap_or_default()
                 .into(),
+        );
+        app.set_live_permission_agent(
+            view.permission
+                .as_ref()
+                .and_then(|p| p.subagent.clone())
+                .unwrap_or_default()
+                .into(),
+        );
+        app.set_live_queued(i32::try_from(view.queued_permissions).unwrap_or(i32::MAX));
+        gui::sync_in_place(
+            &self.subagents,
+            view.subagents.iter().map(gui::subagent_row).collect(),
         );
         if !view.text.is_empty() {
             app.set_detail_message(view.text.clone().into());
@@ -945,6 +959,7 @@ fn main() -> Result<(), slint::PlatformError> {
         changes_rx: RefCell::default(),
         change_data: RefCell::default(),
         perm_lines: Rc::new(VecModel::default()),
+        subagents: Rc::new(VecModel::default()),
         perm_shown: RefCell::default(),
         change_path: RefCell::default(),
         changes_at: Cell::new(None),
@@ -1176,6 +1191,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.set_change_files(ModelRc::from(screen.change_files.clone()));
     app.set_change_lines(ModelRc::from(screen.change_lines.clone()));
     app.set_perm_lines(ModelRc::from(screen.perm_lines.clone()));
+    app.set_subagents(ModelRc::from(screen.subagents.clone()));
     app.set_attention(ModelRc::from(screen.inbox.clone()));
     screen.refresh(true);
 

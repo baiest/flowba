@@ -1,6 +1,6 @@
 //! Claude Code's stream-json as events, and what a live session shows.
 
-use flowba::application::live::LiveState;
+use flowba::application::live::{LiveState, SubagentStatus};
 use flowba::domain::{AgentEvent, PermissionAnswer, SessionId, SessionOptions};
 use flowba::infrastructure::claude_stream::{
     diagnose_line, effort_line, interrupt_line, launch_args, model_line, parse_line,
@@ -121,10 +121,7 @@ fn a_live_session_follows_its_turn() {
     assert_eq!(s.session, Some(sid()));
     assert_eq!(s.text, "hola");
     assert_eq!(s.tool.as_ref().map(|t| t.0.as_str()), Some("toolu_1"));
-    assert_eq!(
-        s.permission.as_ref().map(|p| p.request_id.as_str()),
-        Some("req-1")
-    );
+    assert_eq!(s.permission().map(|p| p.request_id.as_str()), Some("req-1"));
 
     s.apply(&AgentEvent::ToolFinished {
         id: "toolu_1".into(),
@@ -136,7 +133,7 @@ fn a_live_session_follows_its_turn() {
         ok: true,
         interrupted: false,
     });
-    assert!(!s.busy && s.permission.is_none() && !s.failed);
+    assert!(!s.busy && s.permission().is_none() && !s.failed);
     assert_eq!(s.text, "hola", "the answer stays readable after the turn");
 
     s.begin_turn();
@@ -189,21 +186,23 @@ fn the_real_permission_request_offers_allow_always() {
     let mut s = LiveState::default();
     s.apply(&AgentEvent::PermissionAsked {
         request_id: "r".into(),
+        tool_use_id: String::new(),
         tool: "Write".into(),
         summary: "x".into(),
         input: "{}".into(),
         suggestions: ask.unwrap(),
     });
-    assert!(s.permission.unwrap().can_allow_always());
+    assert!(s.permission().unwrap().can_allow_always());
     let mut none = LiveState::default();
     none.apply(&AgentEvent::PermissionAsked {
         request_id: "r".into(),
+        tool_use_id: String::new(),
         tool: "Bash".into(),
         summary: "x".into(),
         input: "{}".into(),
         suggestions: "[]".into(),
     });
-    assert!(!none.permission.unwrap().can_allow_always());
+    assert!(!none.permission().unwrap().can_allow_always());
 }
 
 #[test]
@@ -311,4 +310,136 @@ fn claude_reports_its_own_mode_changes() {
     );
     let no_mode = r#"{"type":"system","subtype":"status","status":"compacting"}"#;
     assert!(parse_line(no_mode).is_empty());
+}
+
+fn subagent_fixture() -> Vec<Vec<AgentEvent>> {
+    include_str!("fixtures/claude_subagent.jsonl")
+        .lines()
+        .map(parse_line)
+        .collect()
+}
+
+const AGENT: &str = "toolu_01BqwF4Sik3YJNfZRCw4asV5";
+
+#[test]
+fn a_real_subagent_becomes_its_own_events() {
+    let lines = subagent_fixture();
+    assert!(matches!(&lines[0][..], [AgentEvent::ToolStarted { id, .. }] if id == AGENT));
+    assert_eq!(
+        lines[1],
+        [AgentEvent::SubagentStarted {
+            id: AGENT.into(),
+            description: "count files".into(),
+            kind: "general-purpose".into(),
+        }]
+    );
+    assert_eq!(
+        lines[4],
+        [AgentEvent::SubagentTool {
+            id: AGENT.into(),
+            tool_use_id: "toolu_016aXZcBEXV8ntgLf675M1jQ".into(),
+        }]
+    );
+    assert!(matches!(
+        &lines[5][..],
+        [AgentEvent::SubagentProgress { id, activity, tool_uses: 1, .. }]
+            if id == AGENT && activity == "Finding *"
+    ));
+    assert!(
+        lines[6].is_empty(),
+        "its tool results stay out of the main view"
+    );
+    assert_eq!(
+        lines[7],
+        [AgentEvent::SubagentText {
+            id: AGENT.into(),
+            text: "2".into(),
+        }]
+    );
+    assert_eq!(
+        lines[8],
+        [AgentEvent::SubagentFinished {
+            id: AGENT.into(),
+            ok: true,
+            summary: "2".into(),
+        }]
+    );
+}
+
+#[test]
+fn a_subagent_card_follows_it_without_mixing_into_the_main_answer() {
+    let mut s = LiveState::default();
+    s.begin_turn();
+    for event in subagent_fixture().iter().flatten() {
+        s.apply(event);
+    }
+    assert_eq!(s.subagents.len(), 1);
+    let agent = &s.subagents[0];
+    assert_eq!(agent.description, "count files");
+    assert_eq!(agent.status, SubagentStatus::Done);
+    assert_eq!(agent.tool_uses, 1);
+    assert_eq!(agent.last_text, "2");
+    assert_eq!(agent.summary, "2");
+    assert_eq!(s.running_subagents(), 0);
+    assert!(!s.text.contains("Finding"), "{}", s.text);
+
+    // The next message starts clean.
+    s.begin_turn();
+    assert!(s.subagents.is_empty());
+}
+
+#[test]
+fn permission_requests_wait_in_line_and_name_the_subagent() {
+    let ask = |request: &str, tool_use: &str| AgentEvent::PermissionAsked {
+        request_id: request.into(),
+        tool_use_id: tool_use.into(),
+        tool: "Bash".into(),
+        summary: format!("Bash: {request}"),
+        input: "{}".into(),
+        suggestions: "[]".into(),
+    };
+    let mut s = LiveState::default();
+    s.begin_turn();
+    s.apply(&AgentEvent::SubagentStarted {
+        id: "a1".into(),
+        description: "tests".into(),
+        kind: "general-purpose".into(),
+    });
+    s.apply(&AgentEvent::SubagentTool {
+        id: "a1".into(),
+        tool_use_id: "t9".into(),
+    });
+    s.apply(&ask("r1", "t1"));
+    s.apply(&ask("r2", "t9"));
+
+    let first = s.permission().unwrap();
+    assert_eq!(first.request_id, "r1", "oldest first");
+    assert_eq!(first.subagent, None, "the main agent");
+    assert_eq!(s.take_permission().unwrap().request_id, "r1");
+    let second = s.permission().unwrap();
+    assert_eq!(second.request_id, "r2", "not lost behind the first");
+    assert_eq!(second.subagent.as_deref(), Some("tests"));
+
+    // A turn that ends while a sub-agent still waits keeps its request.
+    s.apply(&AgentEvent::TurnEnded {
+        ok: true,
+        interrupted: false,
+    });
+    assert!(s.permission().is_some());
+}
+
+#[test]
+fn a_turn_claude_starts_by_itself_replaces_the_last_answer() {
+    let mut s = LiveState::default();
+    s.begin_turn();
+    s.apply(&AgentEvent::Text("Subagent still running.".into()));
+    s.apply(&AgentEvent::TurnEnded {
+        ok: true,
+        interrupted: false,
+    });
+    assert!(!s.busy);
+    // The background sub-agent finished: Claude answers again on its own.
+    s.apply(&AgentEvent::Text("Two.".into()));
+    assert!(s.busy);
+    assert_eq!(s.text, "Two.");
 }

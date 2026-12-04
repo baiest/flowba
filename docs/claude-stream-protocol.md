@@ -7,7 +7,8 @@ here was not tested; do not rely on it.
 ## Launch
 ```
 claude -p --input-format stream-json --output-format stream-json --verbose
-       --include-partial-messages --permission-prompt-tool stdio
+       --include-partial-messages --forward-subagent-text
+       --permission-prompt-tool stdio
        --permission-mode <mode> [--model <alias>] [--effort <level>]
        [--resume <session-id>]
 ```
@@ -87,6 +88,27 @@ Every event carries `session_id`.
 ```
 Answer with the `control_response` above, using the same `request_id`.
 `permission_suggestions` are the "allow always" options Claude offers.
+
+### Sub-agents (checked 2026-12-04, Haiku, `Agent` tool)
+The main agent's `tool_use` with `name: "Agent"` (input `description`,
+`subagent_type`, `prompt`) launches it. Its `id` ties everything together:
+- `system` / `task_started`: `task_id`, `tool_use_id`, `description`,
+  `subagent_type`, `is_backgrounded` (true even for a plain call).
+- `system` / `task_progress`: `tool_use_id`, `description` (what it does now,
+  e.g. `Finding *`), `usage` {`total_tokens`, `tool_uses`, `duration_ms`},
+  `last_tool_name`.
+- `system` / `task_notification`: `tool_use_id`, `status` (`completed`...),
+  `summary` (its report), `usage`.
+- `task_updated`, `task_summary`, `background_tasks_changed`: ignored.
+- Its own `assistant` / `user` / `stream_event` lines carry
+  `parent_tool_use_id` = that id (plus `agent_id`). With
+  `--forward-subagent-text` its text blocks arrive too. Flowba keeps them out
+  of the main answer; it reads only their `tool_use` ids (to tell which
+  sub-agent asks for a permission) and their text.
+- Because it runs in the background, the main turn may end (`result`) while
+  the sub-agent works; when it finishes Claude starts **another turn by
+  itself**, with no user message (a second `init` and `result`).
+- A recorded run (trimmed) is `tests/fixtures/claude_subagent.jsonl`.
 
 ## Findings that shape the design
 - One process = one conversation; many turns, memory kept (asked to remember a

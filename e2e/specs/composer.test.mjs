@@ -97,6 +97,17 @@ describe("Composer", () => {
     await app.driver.executeScript("windows: setValue", [box, ""]);
   });
 
+  it("shows a card per sub-agent while it works and after", async () => {
+    await app.say("usa un subagente");
+    await app.waitFor("SUBAGENTES (1)");
+    await app.waitFor("contar archivos");
+    await app.waitFor("Buscando *");
+    await app.waitForPart("El subagente contó 2 archivos");
+    // Done: the card shows its report instead of its activity.
+    await app.waitFor("Hay 2 archivos");
+    await app.gone("Buscando *");
+  });
+
   it("sends with an icon button, and interrupts with another", async () => {
     await app.say("largo");
     await app.waitFor("Interrumpir");

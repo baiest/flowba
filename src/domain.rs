@@ -395,6 +395,8 @@ pub enum AgentEvent {
     /// Claude waits for the person to allow or deny a tool.
     PermissionAsked {
         request_id: String,
+        /// The tool call it is about (empty if Claude did not say).
+        tool_use_id: String,
         tool: String,
         summary: String,
         /// The tool input as JSON, to hand back when allowing.
@@ -407,6 +409,38 @@ pub enum AgentEvent {
     TurnEnded {
         ok: bool,
         interrupted: bool,
+    },
+    /// Claude started a sub-agent; `id` is the tool call that launched it.
+    SubagentStarted {
+        id: String,
+        description: String,
+        /// Its type, e.g. `general-purpose`, `Explore`.
+        kind: String,
+    },
+    /// What a sub-agent is doing now and how much it has done.
+    SubagentProgress {
+        id: String,
+        activity: String,
+        tool_uses: u32,
+        tokens: u64,
+        duration_ms: u64,
+    },
+    /// A sub-agent called a tool (tool call id), so a permission request
+    /// for that call can say which sub-agent asks.
+    SubagentTool {
+        id: String,
+        tool_use_id: String,
+    },
+    /// Text a sub-agent wrote.
+    SubagentText {
+        id: String,
+        text: String,
+    },
+    /// A sub-agent is done; `summary` is its report.
+    SubagentFinished {
+        id: String,
+        ok: bool,
+        summary: String,
     },
     /// Claude Code switched the permission mode by itself (for example
     /// leaving plan mode once the plan is accepted).
