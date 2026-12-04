@@ -576,7 +576,10 @@ impl Screen {
                 app.set_renaming(false);
                 app.set_selected_session(key.into());
                 let place = match &worktree {
-                    Some(w) => format!("{} (rama {})", cwd.display(), w.branch),
+                    Some(_) => format!(
+                        "{}, en su propia rama (tomará el nombre de la tarea)",
+                        cwd.display()
+                    ),
                     None => cwd.display().to_string(),
                 };
                 show_launch(

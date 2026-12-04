@@ -29,9 +29,12 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   report. Their messages no longer mix into Claude's answer.
 
 - **A branch per session.** A new session in a git repository works in its own
-  worktree and branch (`flowba/<date-time>`), checked out under
-  `worktrees/` in Flowba's data folder, so parallel sessions never edit the
-  same files. It stays listed under its project, with a **⑂ branch** tag.
+  worktree and branch, checked out under `worktrees/` in Flowba's data
+  folder, so parallel sessions never edit the same files. The branch is named
+  after what the session works on (`flowba/arreglar-el-login`): it starts with
+  a provisional name and takes the session's title as soon as Claude names it
+  (or you rename the session). It stays listed under its project, with a
+  **⑂ branch** tag.
   **Eliminar rama** removes the folder and the branch in one click, and asks
   first when that would lose uncommitted files or commits not merged into any
   other branch. Deleting the session removes its branch too. Turn it off in the
@@ -48,6 +51,22 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 - **The message box wraps.** Long text no longer widens the window: it wraps,
   the box grows up to about eight lines and then scrolls. Enter sends,
   Shift+Enter starts a new line.
+- **Folders, then cards.** The sidebar lists only project folders, with how
+  many sessions each has, a dot when one is working and a count of what waits
+  for you. Picking one shows its sessions as cards side by side, filling the
+  window; **Todas las sesiones** shows every folder's. A card opens the
+  session; **←** goes back. The global timeline is the **Actividad** tab.
+- **The inbox is a bell.** The right-hand column is gone: a bell with a count
+  opens the pending items over the page.
+- **Short approval prompts.** "Ejecutar cargo test", "Editar main.rs": one
+  line instead of the whole command; **Detalle** shows all of it.
+- **Icon actions.** Changes, terminal, new session here, rename, delete and
+  delete branch are icon buttons (their name shows on hover).
+- **Cambios** only shows when the session's folder has changes (checked in the
+  background every few seconds).
+- **Limpiar ramas** (broom, in a folder's header) removes the branch of every
+  session there that would lose nothing; sessions open in Flowba and branches
+  with work stay.
 
 ## [0.0.1-beta.4] - 2026-12-03
 

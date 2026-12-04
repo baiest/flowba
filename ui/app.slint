@@ -652,7 +652,7 @@ component SessionTile inherits Rectangle {
     in property <bool> show-project;
     callback clicked();
     accessible-role: button;
-    accessible-label: entry.title;
+    accessible-label: "Abrir sesión " + entry.title;
     accessible-description: entry.label;
     accessible-action-default => { root.clicked(); }
 

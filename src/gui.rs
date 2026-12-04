@@ -856,6 +856,20 @@ mod tests {
     }
 
     #[test]
+    fn cleaning_branches_says_what_stayed() {
+        assert_eq!(
+            cleaned_branches(0, 0),
+            "No había ramas sin trabajo pendiente."
+        );
+        assert_eq!(
+            cleaned_branches(2, 0),
+            "Se eliminaron 2 ramas sin trabajo pendiente."
+        );
+        assert!(cleaned_branches(1, 1).starts_with("Se eliminó 1 rama"));
+        assert!(cleaned_branches(1, 1).contains("1 se queda"));
+    }
+
+    #[test]
     fn the_sidebar_lists_folders_and_each_shows_its_cards() {
         use flowba::application::overview::build_cards;
         let t = sample_timeline();

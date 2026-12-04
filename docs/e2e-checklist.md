@@ -133,6 +133,27 @@ Start a **new** Claude Code session in the test project.
       finish a turn: within seconds the card gets a short name; no extra
       session appears in Flowba nor in `claude --resume`.
 
+## 9a. Folders and cards
+- [ ] The sidebar shows folders only, each with its session count; a green dot
+      while one works and an amber count when one waits for you.
+- [ ] Picking a folder shows its sessions as cards side by side; widening the
+      window adds columns. **Todas las sesiones** shows all of them, each card
+      tagged with its project.
+- [ ] A card opens the session; **←** comes back to the same folder.
+- [ ] **Actividad** shows the timeline with its filters; **Sesiones** returns.
+- [ ] The bell shows the pending count; it opens the inbox over the page,
+      clicking outside or **×** closes it, and an item opens its session.
+- [ ] A permission request reads like "Ejecutar cargo test" / "Editar
+      main.rs"; **Detalle** shows the whole command.
+- [ ] The diff icon (**Cambios**) is hidden in a clean folder and appears
+      within ~5 s of a file changing.
+- [ ] Hovering each icon in a session's header shows its name.
+- [ ] A new session's branch is renamed after the session title once it has
+      one (`git branch` in the repo shows `flowba/<title>`), and Claude keeps
+      working in it.
+- [ ] The broom in a folder's header removes clean branches of closed
+      sessions and says how many stayed.
+
 ## 9b. Sessions inside Flowba
 - [ ] **Nueva sesión** opens no terminal window. Type a message: the answer
       streams in; the card shows an icon that changes (thinking, editing…).
