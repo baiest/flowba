@@ -287,6 +287,12 @@ impl Timeline {
         if d.kind == EventKind::PromptSubmitted {
             return self.new_request(&d.session_id);
         }
+        if d.kind == EventKind::TurnStopped {
+            return self
+                .plans
+                .get_mut(&d.session_id)
+                .is_some_and(Plan::turn_ended);
+        }
         if d.kind != EventKind::ToolFinished {
             return false;
         }
