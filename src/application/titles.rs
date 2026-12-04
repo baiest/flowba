@@ -179,6 +179,15 @@ impl TitleRefresher {
     }
 }
 
+/// Whether `cwd` is `dir` or inside it, the way Windows compares paths (case
+/// and slash direction don't matter). Used to spot Flowba's own naming calls,
+/// which run in its `titles` folder, when an older hook records them anyway.
+pub fn is_inside(dir: &str, cwd: &str) -> bool {
+    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let (dir, cwd) = (norm(dir), norm(cwd));
+    !dir.is_empty() && (cwd == dir || cwd.starts_with(&format!("{dir}/")))
+}
+
 /// The session's prompts, oldest first.
 fn prompts_of(timeline: &Timeline, id: &SessionId) -> Vec<String> {
     let mut prompts: Vec<String> = timeline

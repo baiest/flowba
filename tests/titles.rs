@@ -9,7 +9,7 @@ use flowba::application::ports::SessionStore;
 use flowba::application::timeline::Timeline;
 use flowba::application::titles::{
     REFRESH_EVERY_TURNS, SECOND_LOOK_AT_TURN, STARTUP_LOOKBACK_MS, TitleError, TitleGenerator,
-    TitleRefresher, TitleRequest, clean_title, generate_and_store, title_prompt,
+    TitleRefresher, TitleRequest, clean_title, generate_and_store, is_inside, title_prompt,
 };
 use flowba::domain::{
     Event, EventId, Session, SessionDigest, SessionId, SessionStatus, TitleSource,
@@ -126,6 +126,22 @@ fn sessions_used_in_the_last_day_are_named_on_startup() {
     let mut recent = TitleRefresher::new(finished + 3_600_000 - STARTUP_LOOKBACK_MS);
     let s = [session(SessionStatus::Waiting, None, Some(finished))];
     assert_eq!(recent.due(&s, &timeline).len(), 1);
+}
+
+#[test]
+fn naming_calls_are_spotted_by_their_folder() {
+    let dir = r"C:\Users\x\AppData\Local\Flowba\titles";
+    assert!(is_inside(dir, r"c:/users/x/appdata/local/flowba/titles"));
+    assert!(is_inside(
+        dir,
+        r"C:\Users\x\AppData\Local\Flowba\titles\sub"
+    ));
+    assert!(!is_inside(
+        dir,
+        r"C:\Users\x\AppData\Local\Flowba\titles-other"
+    ));
+    assert!(!is_inside(dir, r"C:\dev\api"));
+    assert!(!is_inside("", r"C:\dev\api"));
 }
 
 #[test]

@@ -938,10 +938,13 @@ export struct Choice {
     label: string,
 }
 
-// "Title: value" pill under the message box; its choices open above it.
+// A choice under the message box, as plain text: "Opus", "Alto", "Manual".
 component PickerPill inherits Rectangle {
+    // For screen readers and tests only.
     in property <string> title;
     in property <string> value-label;
+    // Secondary text (the effort next to the model).
+    in property <bool> muted;
     in property <bool> open;
     callback clicked();
     accessible-role: button;
@@ -949,41 +952,29 @@ component PickerPill inherits Rectangle {
     // like the choice chips.
     accessible-label: root.title;
     accessible-action-default => { root.clicked(); }
-    height: 24px;
-    border-radius: 12px;
-    border-width: 1px;
+    height: 22px;
+    border-radius: 6px;
     background: root.open || touch.has-hover ? Theme.container-high : transparent;
-    border-color: root.open ? Theme.primary.transparentize(0.5) : Theme.outline-variant;
-    animate background, border-color { duration: Theme.fast; }
+    animate background { duration: Theme.fast; }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 8px;
+        padding-left: 6px;
+        padding-right: 6px;
         spacing: 4px;
         Text {
             accessible-role: none;
-            text: root.title + ":";
-            color: Theme.outline;
-            font-size: 11px;
-            vertical-alignment: center;
-        }
-        Text {
-            accessible-role: none;
             text: root.value-label;
-            color: Theme.on-surface;
-            font-size: 11px;
-            font-weight: 600;
+            color: root.muted ? Theme.outline : Theme.on-surface-variant;
+            font-size: 12px;
             vertical-alignment: center;
         }
-        Text {
-            accessible-role: none;
-            text: root.open ? "▴" : "▾";
-            color: Theme.outline;
-            font-size: 10px;
-            vertical-alignment: center;
+        // Drawn, not a ▾ glyph: Windows' UI font has none.
+        if root.open || touch.has-hover: VerticalLayout {
+            alignment: center;
+            Chevron { open: root.open; stroke: Theme.outline; }
         }
     }
 }
@@ -991,7 +982,7 @@ component PickerPill inherits Rectangle {
 // Where the person writes to a session run inside Flowba. Enter sends,
 // Shift+Enter starts a new line; long text wraps and the box grows up to
 // about eight lines, then scrolls.
-component Composer inherits Rectangle {
+component Composer inherits VerticalLayout {
     in property <bool> busy;
     // What the empty box says; where the message goes.
     in property <string> placeholder;
@@ -1034,11 +1025,11 @@ component Composer inherits Rectangle {
     function mode-label() -> string {
         return root.mode == "acceptEdits" ? "Ediciones"
             : root.mode == "plan" ? "Plan"
-            : root.mode == "auto" ? "Auto"
+            : root.mode == "auto" ? "Automático"
             : "Manual";
     }
     function model-label() -> string {
-        return root.model == "" ? "Predeterminado"
+        return root.model == "" ? "Modelo por defecto"
             : root.model == "fable" ? "Fable"
             : root.model == "opus" ? "Opus"
             : root.model == "sonnet" ? "Sonnet"
@@ -1046,7 +1037,7 @@ component Composer inherits Rectangle {
             : root.model;
     }
     function effort-label() -> string {
-        return root.effort == "" ? "Predeterminado"
+        return root.effort == "" ? "Esfuerzo por defecto"
             : root.effort == "low" ? "Bajo"
             : root.effort == "medium" ? "Medio"
             : root.effort == "high" ? "Alto"
@@ -1070,114 +1061,91 @@ component Composer inherits Rectangle {
         }
     }
 
-    border-radius: 10px;
-    background: Theme.container;
-    border-width: 1px;
-    border-color: input.has-focus ? Theme.primary.transparentize(0.5) : Theme.outline-variant;
+    // As tall as its content: over the cards nothing else stretches.
+    vertical-stretch: 0;
+    spacing: 6px;
 
-    VerticalLayout {
-        padding-top: 8px;
-        padding-bottom: 6px;
-        spacing: 6px;
-
-        // The open picker's choices.
-        if root.open-picker != "": HorizontalLayout {
-            padding-left: 8px;
-            padding-right: 8px;
-            spacing: 4px;
-            alignment: start;
-            for choice in (root.open-picker == "mode" ? root.modes
-                    : root.open-picker == "model" ? root.models
-                    : root.efforts): Chip {
-                label: choice.label;
-                active: root.current() == choice.value;
-                clicked => {
-                    root.set-option(root.open-picker, choice.value);
-                    root.open-picker = "";
-                }
+    // The open picker's choices, above the box on its right.
+    if root.open-picker != "": HorizontalLayout {
+        spacing: 4px;
+        alignment: end;
+        for choice in (root.open-picker == "mode" ? root.modes
+                : root.open-picker == "model" ? root.models
+                : root.efforts): Chip {
+            label: choice.label;
+            active: root.current() == choice.value;
+            clicked => {
+                root.set-option(root.open-picker, choice.value);
+                root.open-picker = "";
             }
         }
+    }
 
-        // The message box: wraps instead of widening the window.
-        Rectangle {
-            min-width: 0px;
-            height: min(max(input.preferred-height, 20px), root.max-input-height);
-            flick := Flickable {
-                x: 12px;
-                width: parent.width - 18px;
-                height: parent.height;
-                content-width: self.width;
-                content-height: max(input.preferred-height, self.height);
-                input := TextInput {
-                    accessible-role: text-input;
-                    accessible-label: "Mensaje";
-                    width: flick.width;
-                    height: max(self.preferred-height, flick.height);
-                    color: Theme.on-surface;
-                    font-size: 13px;
-                    single-line: false;
-                    wrap: word-wrap;
-                    enabled: !root.busy;
-                    key-pressed(event) => {
-                        if (event.text == Key.Return && !event.modifiers.shift) {
-                            root.submit();
-                            return accept;
-                        }
-                        return reject;
-                    }
-                    // Keep the cursor in view once the box scrolls.
-                    cursor-position-changed(pos) => {
-                        if (pos.y + flick.content-y < 0px) {
-                            flick.content-y = -pos.y;
-                        } else if (pos.y + flick.content-y + 18px > flick.height) {
-                            flick.content-y = flick.height - pos.y - 18px;
-                        }
-                    }
-                }
-            }
-            if input.text == "": Text {
-                x: 12px;
-                y: 0px;
-                text: root.busy ? "Claude está trabajando…" : root.placeholder;
-                color: Theme.outline;
-                font-size: 13px;
-            }
-        }
+    // The box: the message and, on its right, send (or stop).
+    Rectangle {
+        border-radius: 14px;
+        background: Theme.container;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.primary.transparentize(0.5) : Theme.outline-variant;
+        animate border-color { duration: Theme.fast; }
 
         HorizontalLayout {
-            padding-left: 8px;
+            padding-left: 16px;
             padding-right: 6px;
-            spacing: 6px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 8px;
+
+            // Wraps instead of widening the window.
             VerticalLayout {
+                horizontal-stretch: 1;
                 alignment: center;
-                PickerPill {
-                    title: "Modo";
-                    value-label: root.mode-label();
-                    open: root.open-picker == "mode";
-                    clicked => { root.toggle("mode"); }
+                Rectangle {
+                    min-width: 0px;
+                    height: min(max(input.preferred-height, 20px), root.max-input-height);
+                    flick := Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: self.width;
+                        content-height: max(input.preferred-height, self.height);
+                        input := TextInput {
+                            accessible-role: text-input;
+                            accessible-label: "Mensaje";
+                            width: flick.width;
+                            height: max(self.preferred-height, flick.height);
+                            color: Theme.on-surface;
+                            font-size: 13px;
+                            single-line: false;
+                            wrap: word-wrap;
+                            enabled: !root.busy;
+                            key-pressed(event) => {
+                                if (event.text == Key.Return && !event.modifiers.shift) {
+                                    root.submit();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            // Keep the cursor in view once the box scrolls.
+                            cursor-position-changed(pos) => {
+                                if (pos.y + flick.content-y < 0px) {
+                                    flick.content-y = -pos.y;
+                                } else if (pos.y + flick.content-y + 18px > flick.height) {
+                                    flick.content-y = flick.height - pos.y - 18px;
+                                }
+                            }
+                        }
+                    }
+                    if input.text == "": Text {
+                        width: parent.width;
+                        text: root.busy ? "Claude está trabajando…" : root.placeholder;
+                        color: Theme.outline;
+                        font-size: 13px;
+                        overflow: elide;
+                    }
                 }
             }
             VerticalLayout {
-                alignment: center;
-                PickerPill {
-                    title: "Modelo";
-                    value-label: root.model-label();
-                    open: root.open-picker == "model";
-                    clicked => { root.toggle("model"); }
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                PickerPill {
-                    title: "Esfuerzo";
-                    value-label: root.effort-label();
-                    open: root.open-picker == "effort";
-                    clicked => { root.toggle("effort"); }
-                }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            VerticalLayout {
-                alignment: center;
+                alignment: end;
                 if root.busy: IconButton {
                     icon: Icons.stop;
                     label: "Interrumpir";
@@ -1190,6 +1158,33 @@ component Composer inherits Rectangle {
                     clicked => { root.submit(); }
                 }
             }
+        }
+    }
+
+    // How Claude works, as plain text under the box on its right.
+    HorizontalLayout {
+        alignment: end;
+        spacing: 2px;
+        padding-right: 4px;
+        PickerPill {
+            title: "Modelo";
+            value-label: root.model-label();
+            open: root.open-picker == "model";
+            clicked => { root.toggle("model"); }
+        }
+        PickerPill {
+            title: "Esfuerzo";
+            value-label: root.effort-label();
+            muted: true;
+            open: root.open-picker == "effort";
+            clicked => { root.toggle("effort"); }
+        }
+        Rectangle { width: 8px; }
+        PickerPill {
+            title: "Modo";
+            value-label: root.mode-label();
+            open: root.open-picker == "mode";
+            clicked => { root.toggle("mode"); }
         }
     }
 }
