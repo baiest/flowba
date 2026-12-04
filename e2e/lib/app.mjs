@@ -69,7 +69,10 @@ export class Flowba {
    * invoked fails loudly instead of quietly using the person's mouse.
    */
   async click(name) {
-    const el = await this.waitFor(name);
+    // Plain text with the same name (a folder in the sidebar called like a
+    // menu item) cannot be invoked: look past it.
+    const el = this.driver.$(`//*[@Name="${name}" and @LocalizedControlType!="text"]`);
+    await el.waitForExist({ timeout: 20000, timeoutMsg: `no control "${name}" appeared` });
     await this.driver.executeScript("windows: invoke", [el]);
   }
 
