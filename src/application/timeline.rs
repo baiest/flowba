@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use super::plan::{Plan, is_plan_tool};
+use super::pull_requests::pr_urls;
 use crate::domain::{Event, EventKind, Millis, Origin, SessionId};
 
 const TITLE_MAX_CHARS: usize = 48;
@@ -119,7 +120,13 @@ pub struct Timeline {
     /// Plan tool calls already applied, by session: the hook and the
     /// stream of a session Flowba runs both report them.
     plan_calls: HashMap<SessionId, HashSet<String>>,
+    /// Pull request links each session's tools printed or Claude wrote,
+    /// oldest first.
+    pr_links: HashMap<SessionId, Vec<String>>,
 }
+
+/// Pull request links kept per session.
+const PR_LINKS_KEPT: usize = 10;
 
 impl Timeline {
     /// Oldest first.
@@ -134,6 +141,12 @@ impl Timeline {
     /// The session's step list, if Claude keeps one.
     pub fn plan(&self, id: &SessionId) -> Option<&Plan> {
         self.plans.get(id).filter(|p| !p.steps.is_empty())
+    }
+
+    /// Pull request links the session's tools printed or Claude wrote,
+    /// oldest first.
+    pub fn pr_links(&self, id: &SessionId) -> &[String] {
+        self.pr_links.get(id).map_or(&[], Vec::as_slice)
     }
 
     /// Short title for a session: the start of its first prompt.
@@ -158,6 +171,7 @@ impl Timeline {
         let had_title = self.titles.remove(session).is_some();
         self.plans.remove(session);
         self.plan_calls.remove(session);
+        self.pr_links.remove(session);
         if next == self.entries.len() && !had_title {
             return false;
         }
@@ -192,6 +206,18 @@ impl Timeline {
     pub fn apply(&mut self, event: &Event) -> bool {
         let d = &event.data;
         let plan_changed = self.track_plan(event);
+        if matches!(d.kind, EventKind::ToolFinished | EventKind::TurnStopped) {
+            let found = pr_urls(&d.raw_json);
+            if !found.is_empty() {
+                let links = self.pr_links.entry(d.session_id.clone()).or_default();
+                for url in found {
+                    links.retain(|l| *l != url);
+                    links.push(url);
+                }
+                let extra = links.len().saturating_sub(PR_LINKS_KEPT);
+                links.drain(..extra);
+            }
+        }
         let at = d.occurred_at;
         let changed = match &d.kind {
             EventKind::PermissionRequested => {

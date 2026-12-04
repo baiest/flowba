@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use flowba::application::overview::{Need, SessionCard, display_title, short_id};
 use flowba::application::plan::Step;
+use flowba::application::ports::PrError;
 use flowba::application::ports::{HostError, WorktreeError};
+use flowba::application::pull_requests::{Checks, PrState, PullRequest, Review};
 use flowba::application::timeline::{EntryKind, EntryStatus, Timeline, TimelineEntry};
 use flowba::application::update::UpdateError;
 use flowba::application::view::{SyncPlan, clock_hms, sync_plan};
@@ -24,7 +26,8 @@ use flowba::infrastructure::updater::StartUpdateError;
 use slint::{Model, VecModel};
 
 use crate::{
-    AttentionRow, ChangeFile, DiffRow, FolderRow, PlanStep, SidebarRow, SubagentRow, TimelineRow,
+    AttentionRow, ChangeFile, DiffRow, FolderRow, PlanStep, PrRow, SidebarRow, SubagentRow,
+    TimelineRow,
 };
 use flowba::application::changes::{ChangeKind, ChangesError, FileChange, LineKind};
 use flowba::application::live::{Subagent, SubagentStatus};
@@ -163,6 +166,8 @@ pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
             step4: plan_step(c.steps.get(3)),
             plan_done: i32::try_from(c.plan_done).unwrap_or(i32::MAX),
             plan_total: i32::try_from(c.plan_total).unwrap_or(i32::MAX),
+            pr_label: Default::default(),
+            pr_state: Default::default(),
         })
         .collect()
 }
@@ -189,6 +194,86 @@ pub fn es_elapsed(ms: i64) -> String {
             (h, 0) => format!("{h} h"),
             (h, m) => format!("{h} h {m} min"),
         },
+    }
+}
+
+fn pr_state(state: PrState) -> (&'static str, &'static str) {
+    match state {
+        PrState::Open => ("open", "Abierto"),
+        PrState::Draft => ("draft", "Borrador"),
+        PrState::Merged => ("merged", "Fusionado"),
+        PrState::Closed => ("closed", "Cerrado"),
+    }
+}
+
+/// How the checks stand, and the words for it.
+fn pr_checks(checks: Checks) -> (&'static str, String) {
+    match checks {
+        Checks { failed: 1, .. } => ("failing", "1 check falló".into()),
+        Checks { failed: n, .. } if n > 0 => ("failing", format!("{n} checks fallaron")),
+        Checks { pending: n, .. } if n > 0 => ("pending", format!("{n} checks en curso")),
+        Checks { passed: n, .. } if n > 0 => ("passing", "Checks OK".into()),
+        _ => ("none", String::new()),
+    }
+}
+
+pub fn pr_row(pr: &PullRequest) -> PrRow {
+    let (state, state_label) = pr_state(pr.state);
+    let (checks, checks_label) = pr_checks(pr.checks);
+    let open = matches!(pr.state, PrState::Open | PrState::Draft);
+    PrRow {
+        number: format!("#{}", pr.number).into(),
+        title: pr.title.as_str().into(),
+        url: pr.url.as_str().into(),
+        state: state.into(),
+        state_label: state_label.into(),
+        // Once merged or closed, only how it ended matters.
+        checks: if open { checks } else { "none" }.into(),
+        checks_label: checks_label.into(),
+        conflicts: open && pr.conflicts,
+        review_label: match pr.review {
+            _ if !open => "",
+            Review::Approved => "Aprobado",
+            Review::ChangesRequested => "Piden cambios",
+            Review::Required => "Falta revisión",
+            Review::None => "",
+        }
+        .into(),
+    }
+}
+
+/// The tag on a card: its newest open pull request (else its newest) and
+/// how it stands. `("", "")` when it has none.
+pub fn card_pr(prs: &[PullRequest]) -> (String, String) {
+    let open = |p: &&PullRequest| matches!(p.state, PrState::Open | PrState::Draft);
+    let Some(pr) = prs.iter().find(open).or_else(|| prs.first()) else {
+        return (String::new(), String::new());
+    };
+    let state = match pr.state {
+        PrState::Open if pr.conflicts => "conflicts",
+        PrState::Open if pr.checks.failed > 0 => "failing",
+        PrState::Open if pr.checks.pending > 0 => "pending",
+        other => pr_state(other).0,
+    };
+    let more = prs.len().saturating_sub(1);
+    let label = if more > 0 {
+        format!("#{} +{more}", pr.number)
+    } else {
+        format!("#{}", pr.number)
+    };
+    (label, state.to_string())
+}
+
+/// Why a session's pull requests cannot be shown.
+pub fn es_pr_error(e: &PrError) -> String {
+    match e {
+        PrError::GhNotFound => {
+            "Para ver sus PRs instala GitHub CLI (gh) e inicia sesión con «gh auth login».".into()
+        }
+        PrError::NotSignedIn => {
+            "Para ver sus PRs inicia sesión en GitHub CLI: «gh auth login».".into()
+        }
+        PrError::Failed(detail) => format!("No se pudieron leer sus PRs: {detail}"),
     }
 }
 
@@ -1152,6 +1237,48 @@ mod tests {
         assert_eq!(rows[1].asked, "", "same as the title: not repeated");
         assert_eq!(rows[1].plan_total, 0);
         assert_eq!(rows[1].step1.text, "", "no plan, no steps");
+    }
+
+    #[test]
+    fn pull_requests_read_as_their_state_and_checks() {
+        use flowba::application::pull_requests::parse_pull_request;
+        let pr = |v: serde_json::Value| parse_pull_request(&v).unwrap();
+        let open = pr(
+            serde_json::json!({"number": 29, "title": "Queue", "url": "u29",
+            "state": "OPEN", "mergeable": "MERGEABLE", "reviewDecision": "APPROVED",
+            "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "FAILURE"}]}),
+        );
+        let row = pr_row(&open);
+        assert_eq!(row.number, "#29");
+        assert_eq!(
+            (row.state.as_str(), row.state_label.as_str()),
+            ("open", "Abierto")
+        );
+        assert_eq!(
+            (row.checks.as_str(), row.checks_label.as_str()),
+            ("failing", "1 check falló")
+        );
+        assert_eq!(row.review_label, "Aprobado");
+
+        let merged = pr(
+            serde_json::json!({"number": 28, "url": "u28", "state": "MERGED",
+            "mergeable": "CONFLICTING",
+            "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "FAILURE"}]}),
+        );
+        let row = pr_row(&merged);
+        assert_eq!(row.state_label, "Fusionado");
+        assert_eq!(row.checks, "none", "how it ended is what matters");
+        assert!(!row.conflicts);
+
+        assert_eq!(card_pr(&[]), (String::new(), String::new()));
+        assert_eq!(
+            card_pr(&[open.clone(), merged.clone()]),
+            ("#29 +1".to_string(), "failing".to_string())
+        );
+        assert_eq!(
+            card_pr(&[merged]),
+            ("#28".to_string(), "merged".to_string())
+        );
     }
 
     #[test]

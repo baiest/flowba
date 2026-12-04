@@ -7,6 +7,14 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 ## [Unreleased]
 
 ### Added
+- **A session's pull requests.** The PRs a session opened or linked (any
+  `github.com/…/pull/N` its tools printed or Claude wrote) and those of its
+  own branch show in the session, newest first: state (Abierto, Borrador,
+  Fusionado, Cerrado), checks, conflicts and review. A click opens it on
+  GitHub. Its card carries a tag with the newest one (`#29 +1`), red when
+  its checks fail or it conflicts, amber while they run. Read with GitHub CLI
+  (`gh`) and your own sign-in: the session you look at every 30 s, the rest
+  every few minutes.
 - **Write while Claude works.** The message box stays open during a turn.
   What you send waits above the box ("En cola") and goes, all together, as
   soon as the turn ends. **Enviar ya** stops the turn so it goes now; the
