@@ -504,7 +504,7 @@ pub fn es_data_move(moved: &DataMove) -> Option<(String, bool)> {
         DataMove::NotNeeded => None,
         DataMove::Moved { from, to } => Some((
             format!(
-                "Flowba guarda ahora sus datos en {} (antes en {}, que queda como copia).                  Así también ve las sesiones que abres desde Claude Desktop.",
+                "Flowba guarda ahora sus datos en {} (antes en {}, que queda como copia). Así también ve las sesiones que abres desde Claude Desktop.",
                 to.display(),
                 from.display()
             ),
@@ -1065,6 +1065,7 @@ mod tests {
         .unwrap();
         assert!(good);
         assert!(note.contains("en new (antes en old"), "{note}");
+        assert!(!note.contains("  "), "no run of spaces: {note}");
         let (note, good) = es_data_move(&DataMove::Failed("disk full".into())).unwrap();
         assert!(!good);
         assert!(note.ends_with("disk full"), "{note}");
