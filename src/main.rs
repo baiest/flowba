@@ -42,6 +42,7 @@ use flowba::domain::{
 use flowba::infrastructure::claude_host::ClaudeHost;
 use flowba::infrastructure::claude_titles::ClaudeTitleGenerator;
 use flowba::infrastructure::clock::SystemClock;
+use flowba::infrastructure::data_move::{DataMove, move_legacy_data};
 use flowba::infrastructure::desktop;
 use flowba::infrastructure::error_log::{
     self, APP_LOG_FILE, CLAUDE_LOG_FILE, ErrorLog, PreviousRun, panic_message, panic_report,
@@ -53,7 +54,9 @@ use flowba::infrastructure::hook_setup::{HookSetup, HookState, shipped_hook};
 use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
 };
-use flowba::infrastructure::paths::{data_dir, db_path, logs_dir, no_project_dir, system_env};
+use flowba::infrastructure::paths::{
+    data_dir, db_path, legacy_data_dir, logs_dir, no_project_dir, system_env,
+};
 use flowba::infrastructure::preferences::{PREFERENCES_FILE, Preferences};
 use flowba::infrastructure::sqlite::SqliteStore;
 use flowba::infrastructure::terminal;
@@ -1266,8 +1269,22 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let data = data_dir(system_env);
+    // Before anything opens the database: earlier versions kept it in
+    // AppData, where Claude Desktop's sessions write to a private copy.
+    let moved = legacy_data_dir(system_env).map_or(DataMove::NotNeeded, |legacy| {
+        move_legacy_data(&legacy, &data, &db_path(system_env))
+    });
     let logs = logs_dir(system_env);
     let previous_run = start_logging(&logs);
+    match &moved {
+        DataMove::NotNeeded => {}
+        DataMove::Moved { from, to } => log_error(format!(
+            "data moved from {} to {} (the old folder stays as a backup)",
+            from.display(),
+            to.display()
+        )),
+        DataMove::Failed(e) => log_error(format!("cannot move the data out of AppData: {e}")),
+    }
     updater::clean_updates(&data);
     let install = std::env::current_exe()
         .map(|exe| install_kind(&exe))
@@ -1354,10 +1371,31 @@ fn main() -> Result<(), slint::PlatformError> {
         .hook
         .as_ref()
         .is_some_and(|h| matches!(h.state(), Ok(HookState::Outdated)));
-    if outdated && install.updates_in_place() {
+    // Same after the data moved: the registered hook still writes to the
+    // old folder.
+    let data_moved = matches!(moved, DataMove::Moved { .. });
+    if outdated && (install.updates_in_place() || data_moved) {
         screen.connect_hook();
     }
     screen.refresh_hook();
+    match &moved {
+        DataMove::Moved { from, to } => show_launch(
+            &app,
+            format!(
+                "Flowba guarda ahora sus datos en {} (antes en {}, que queda como copia). \
+                 Así también ve las sesiones que abres desde Claude Desktop.",
+                to.display(),
+                from.display()
+            ),
+            true,
+        ),
+        DataMove::Failed(e) => show_launch(
+            &app,
+            format!("No se pudieron mover los datos de Flowba fuera de AppData: {e}"),
+            false,
+        ),
+        DataMove::NotNeeded => {}
+    }
 
     app.on_install_update({
         let screen = screen.clone();

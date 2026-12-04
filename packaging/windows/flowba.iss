@@ -4,7 +4,8 @@
 ; It does not touch Claude Code's settings: the app connects itself when the
 ; user clicks "Conectar". Uninstalling removes Flowba's hooks from
 ; ~/.claude/settings.json (leaving everything else) but keeps the history
-; database in %LOCALAPPDATA%\Flowba.
+; database in %USERPROFILE%\.flowba (before 0.0.1-beta.5 it was in
+; %LOCALAPPDATA%\Flowba; the app moves it once and keeps the old folder).
 ;
 ; Built by .github/workflows/release.yml:
 ;   iscc /DAppVersion=0.0.1-beta.1 /DSourceDir=target\release /DOutputDir=dist packaging\windows\flowba.iss

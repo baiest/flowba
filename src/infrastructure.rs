@@ -5,6 +5,7 @@ pub mod claude_settings;
 pub mod claude_stream;
 pub mod claude_titles;
 pub mod clock;
+pub mod data_move;
 pub mod desktop;
 pub mod error_log;
 pub mod git_changes;
