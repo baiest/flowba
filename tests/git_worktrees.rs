@@ -1,10 +1,16 @@
-//! One worktree + branch per session, against real throwaway repositories.
+//! The worktree + branch a session works on, against real throwaway
+//! repositories. Claude Code makes them with EnterWorktree; here they are
+//! made the same way (`<repo>/.claude/worktrees/<name>`, branch
+//! `worktree-<name>`, locked).
 
 use std::path::Path;
 use std::process::Command;
 
-use flowba::application::ports::{WorktreeError, WorktreeManager};
-use flowba::infrastructure::git_worktrees::{GitWorktrees, repo_folder, safe_name};
+use flowba::application::ports::WorktreeManager;
+use flowba::domain::Worktree;
+use flowba::infrastructure::git_worktrees::{
+    GitWorktrees, claude_worktree_repo, hide_claude_worktrees,
+};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -18,10 +24,29 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 fn repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q", "-b", "main"]);
     std::fs::write(dir.join("a.txt"), "uno\n").unwrap();
     git(dir, &["add", "."]);
     git(dir, &["commit", "-q", "-m", "base"]);
+}
+
+/// What EnterWorktree leaves behind.
+fn claude_worktree(repo: &Path, name: &str) -> Worktree {
+    let path = repo.join(".claude").join("worktrees").join(name);
+    let branch = format!("worktree-{name}");
+    let path_text = path.to_string_lossy().to_string();
+    git(
+        repo,
+        &["worktree", "add", "-q", "-b", &branch, &path_text, "HEAD"],
+    );
+    git(repo, &["worktree", "lock", &path_text]);
+    Worktree {
+        repo_root: repo.to_string_lossy().to_string(),
+        path: path_text,
+        branch,
+        base: String::new(),
+    }
 }
 
 fn has_branch(repo: &Path, branch: &str) -> bool {
@@ -29,46 +54,44 @@ fn has_branch(repo: &Path, branch: &str) -> bool {
 }
 
 #[test]
-fn a_session_gets_its_own_branch_and_folder_outside_the_repo() {
-    let tmp = tempfile::tempdir().unwrap();
-    let project = tmp.path().join("my app");
-    std::fs::create_dir(&project).unwrap();
-    repo(&project);
-    let parent = tmp.path().join("worktrees");
-    let sub = project.join("src");
-    std::fs::create_dir(&sub).unwrap();
-
-    let manager = GitWorktrees;
-    assert!(manager.repo_root(&sub).is_some(), "found from a subfolder");
-    let w = manager.create(&sub, &parent, "20261204-1530").unwrap();
-
-    assert_eq!(w.branch, "flowba/20261204-1530");
-    assert_eq!(w.base, "main");
-    assert!(Path::new(&w.path).join("a.txt").is_file(), "checked out");
-    assert!(
-        Path::new(&w.path).starts_with(repo_folder(&parent, &project))
-            || w.path.contains("my-app-")
+fn the_repository_of_a_claude_worktree_is_found_from_its_path() {
+    assert_eq!(
+        claude_worktree_repo(r"C:\dev\app\.claude\worktrees\fix-login").as_deref(),
+        Some(r"C:\dev\app")
     );
-    assert!(has_branch(&project, "flowba/20261204-1530"));
-    // The main checkout does not see it as untracked files.
-    assert!(git(&project, &["status", "--porcelain"]).trim().is_empty());
-
-    // A second session in the same minute gets another name.
-    let again = manager.create(&project, &parent, "20261204-1530").unwrap();
-    assert_eq!(again.branch, "flowba/20261204-1530-2");
-    assert_ne!(again.path, w.path);
+    assert_eq!(
+        claude_worktree_repo("/home/me/app/.claude/worktrees/fix").as_deref(),
+        Some("/home/me/app")
+    );
+    assert_eq!(claude_worktree_repo(r"C:\dev\app"), None);
 }
 
 #[test]
-fn removing_a_clean_worktree_deletes_folder_and_branch() {
+fn claude_worktrees_stay_out_of_the_main_checkout_status() {
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("p");
-    std::fs::create_dir(&project).unwrap();
+    repo(&project);
+    claude_worktree(&project, "fix-login");
+    assert!(git(&project, &["status", "--porcelain"]).contains(".claude/"));
+
+    hide_claude_worktrees(&project).unwrap();
+    hide_claude_worktrees(&project).unwrap();
+    assert!(git(&project, &["status", "--porcelain"]).trim().is_empty());
+    let exclude = std::fs::read_to_string(project.join(".git/info/exclude")).unwrap();
+    assert_eq!(
+        exclude.matches(".claude/worktrees/").count(),
+        1,
+        "added once"
+    );
+}
+
+#[test]
+fn removing_a_clean_locked_worktree_deletes_folder_and_branch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("p");
     repo(&project);
     let manager = GitWorktrees;
-    let w = manager
-        .create(&project, &tmp.path().join("wt"), "clean")
-        .unwrap();
+    let w = claude_worktree(&project, "clean");
 
     let status = manager.status(&w).unwrap();
     assert!(status.is_clean(), "{status:?}");
@@ -81,12 +104,9 @@ fn removing_a_clean_worktree_deletes_folder_and_branch() {
 fn work_that_would_be_lost_is_counted_and_needs_force() {
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("p");
-    std::fs::create_dir(&project).unwrap();
     repo(&project);
     let manager = GitWorktrees;
-    let w = manager
-        .create(&project, &tmp.path().join("wt"), "work")
-        .unwrap();
+    let w = claude_worktree(&project, "work");
     let path = Path::new(&w.path);
 
     // One commit only this branch has, and one file not committed.
@@ -98,10 +118,7 @@ fn work_that_would_be_lost_is_counted_and_needs_force() {
     let status = manager.status(&w).unwrap();
     assert_eq!(status.dirty_files, 1);
     assert_eq!(status.unmerged_commits, 1);
-    assert!(matches!(
-        manager.remove(&w, false),
-        Err(WorktreeError::Failed(_))
-    ));
+    assert!(manager.remove(&w, false).is_err());
     assert!(path.exists(), "nothing removed without force");
 
     // Once merged, the commit no longer counts.
@@ -117,12 +134,9 @@ fn work_that_would_be_lost_is_counted_and_needs_force() {
 fn a_folder_deleted_by_hand_is_still_cleaned_up() {
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("p");
-    std::fs::create_dir(&project).unwrap();
     repo(&project);
     let manager = GitWorktrees;
-    let w = manager
-        .create(&project, &tmp.path().join("wt"), "gone")
-        .unwrap();
+    let w = claude_worktree(&project, "gone");
     std::fs::remove_dir_all(&w.path).unwrap();
     manager.remove(&w, true).unwrap();
     assert!(!has_branch(&project, &w.branch));
@@ -131,22 +145,5 @@ fn a_folder_deleted_by_hand_is_still_cleaned_up() {
 #[test]
 fn outside_git_there_is_nothing_to_isolate() {
     let tmp = tempfile::tempdir().unwrap();
-    let manager = GitWorktrees;
-    assert!(manager.repo_root(tmp.path()).is_none());
-    assert_eq!(
-        manager.create(tmp.path(), &tmp.path().join("wt"), "x"),
-        Err(WorktreeError::NotARepo)
-    );
-}
-
-#[test]
-fn names_are_safe_for_branches_and_folders() {
-    assert_eq!(safe_name("20261204-1530"), "20261204-1530");
-    assert_eq!(safe_name("arreglar el login!"), "arreglar-el-login");
-    assert_eq!(safe_name("../x"), "x");
-    assert_eq!(safe_name("ñ"), "session");
-    let a = repo_folder(Path::new("/w"), Path::new("/dev/app"));
-    let b = repo_folder(Path::new("/w"), Path::new("/other/app"));
-    assert_ne!(a, b, "same name, different repos");
-    assert!(a.file_name().unwrap().to_string_lossy().starts_with("app-"));
+    assert!(GitWorktrees.repo_root(tmp.path()).is_none());
 }

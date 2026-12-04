@@ -556,9 +556,9 @@ component NewSessionEntry inherits Rectangle {
                 }
                 Rectangle { height: 1px; background: Theme.outline-variant; }
                 MenuItem {
-                    title: (root.isolate ? "☑" : "☐") + " Rama propia (worktree)";
+                    title: (root.isolate ? "☑" : "☐") + " Rama propia al cambiar código";
                     detail: root.isolate
-                        ? "Cada sesión en un repositorio git trabaja en su rama flowba/… y su carpeta."
+                        ? "En un repositorio git, cuando Claude empieza a cambiar código abre una rama y carpeta propias, con el nombre de la tarea."
                         : "Las sesiones trabajan en la carpeta del proyecto.";
                     clicked => { root.set-isolate(!root.isolate); }
                 }

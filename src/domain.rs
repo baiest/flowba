@@ -476,6 +476,12 @@ pub enum AgentEvent {
     ModeChanged {
         mode: String,
     },
+    /// Claude moved the session into a worktree of its own (EnterWorktree):
+    /// its folder and the branch it named.
+    WorktreeEntered {
+        path: String,
+        branch: String,
+    },
     /// The process is gone.
     Exited,
 }

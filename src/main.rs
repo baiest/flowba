@@ -35,7 +35,7 @@ use flowba::application::titles::{
     TITLE_MAX_CHARS, TitleRefresher, TitleRequest, generate_and_store,
 };
 use flowba::domain::{
-    AttentionId, AttentionItem, PermissionAnswer, Session, SessionId, TitleSource, Worktree,
+    AttentionId, AttentionItem, PermissionAnswer, Session, SessionId, TitleSource,
 };
 use flowba::infrastructure::claude_host::ClaudeHost;
 use flowba::infrastructure::claude_titles::ClaudeTitleGenerator;
@@ -141,8 +141,6 @@ struct Screen {
     finishes: RefCell<FinishNotifier>,
     changes: Arc<dyn ChangeSource>,
     worktrees: Arc<dyn WorktreeManager>,
-    /// Where session worktrees are checked out (`data_dir/worktrees`).
-    worktrees_dir: PathBuf,
     /// The answer of the running `git diff`, if any.
     changes_rx: RefCell<Option<Receiver<ChangesResult>>>,
     change_data: RefCell<Vec<FileChange>>,
@@ -236,8 +234,19 @@ impl Screen {
         let Ok(id) = SessionId::new(selected) else {
             return;
         };
-        let defaults = Preferences::load(&self.prefs_path).session_defaults();
-        match self.live.resume(&target.cwd, &id, defaults) {
+        let prefs = Preferences::load(&self.prefs_path);
+        // A session that moved to its own worktree is resumed from its
+        // repository, where Claude Code keeps the conversation; Claude goes
+        // back into the worktree by itself.
+        let cwd = match self.sessions.worktree(&id) {
+            Ok(Some(w)) if Path::new(&w.repo_root).is_dir() => PathBuf::from(w.repo_root),
+            _ => target.cwd.clone(),
+        };
+        let isolate = self.wants_isolation(&cwd, true, &prefs);
+        match self
+            .live
+            .resume(&cwd, &id, prefs.session_defaults(), isolate)
+        {
             Ok(()) => {
                 app.set_show_activity(false);
                 show_launch(&app, "Sesión reabierta. Escribe tu mensaje.".into(), true);
@@ -409,18 +418,8 @@ impl Screen {
             return;
         }
         let prefs = Preferences::load(&self.prefs_path);
-        let (worktree, isolation_note) = if isolate {
-            self.isolate(cwd, &prefs)
-        } else {
-            (None, String::new())
-        };
-        let run_in = worktree
-            .as_ref()
-            .map_or_else(|| cwd.to_path_buf(), |w| PathBuf::from(&w.path));
-        match self
-            .live
-            .start(&run_in, prefs.session_defaults(), worktree.clone())
-        {
+        let isolate = self.wants_isolation(cwd, isolate, &prefs);
+        match self.live.start(cwd, prefs.session_defaults(), isolate) {
             Ok(key) => {
                 app.set_continue_warning("".into());
                 app.set_delete_warning("".into());
@@ -428,57 +427,33 @@ impl Screen {
                 app.set_show_activity(false);
                 app.set_renaming(false);
                 app.set_selected_session(key.into());
-                let place = match &worktree {
-                    Some(w) => format!("{} (rama {})", cwd.display(), w.branch),
-                    None => cwd.display().to_string(),
+                let branch_note = if isolate {
+                    " Cuando empiece a cambiar código, Claude abrirá su propia rama."
+                } else {
+                    ""
                 };
                 show_launch(
                     &app,
-                    format!("Sesión nueva en {place}. Escribe tu primer mensaje.{isolation_note}"),
-                    isolation_note.is_empty(),
+                    format!(
+                        "Sesión nueva en {}. Escribe tu primer mensaje.{branch_note}",
+                        cwd.display()
+                    ),
+                    true,
                 );
                 self.refresh(true);
             }
-            Err(e) => {
-                // Nothing will use the branch: take it back.
-                if let Some(w) = &worktree
-                    && let Err(err) = self.worktrees.remove(w, true)
-                {
-                    log_error(format!("cannot remove unused worktree {}: {err}", w.path));
-                }
-                show_launch(
-                    &app,
-                    format!("No se pudo abrir Claude Code: {}", gui::es_host_error(&e)),
-                    false,
-                );
-            }
+            Err(e) => show_launch(
+                &app,
+                format!("No se pudo abrir Claude Code: {}", gui::es_host_error(&e)),
+                false,
+            ),
         }
     }
 
-    /// A worktree + branch for a new session in `cwd`, when that is on and
-    /// `cwd` is in a git repository. When it fails the session still starts,
-    /// in `cwd`, and the note says why.
-    fn isolate(&self, cwd: &Path, prefs: &Preferences) -> (Option<Worktree>, String) {
-        if !prefs.isolate_sessions() || self.worktrees.repo_root(cwd).is_none() {
-            return (None, String::new());
-        }
-        let name = Local::now().format("%Y%m%d-%H%M%S").to_string();
-        match self.worktrees.create(cwd, &self.worktrees_dir, &name) {
-            Ok(w) => (Some(w), String::new()),
-            Err(e) => {
-                log_error(format!(
-                    "cannot create a worktree in {}: {e}",
-                    cwd.display()
-                ));
-                (
-                    None,
-                    format!(
-                        " No se pudo crear su rama ({}); trabaja en la carpeta del proyecto.",
-                        gui::es_worktree_error(&e)
-                    ),
-                )
-            }
-        }
+    /// Whether Claude should move to a branch of its own before changing code:
+    /// the setting is on and `cwd` is in a git repository.
+    fn wants_isolation(&self, cwd: &Path, allowed: bool, prefs: &Preferences) -> bool {
+        allowed && prefs.isolate_sessions() && self.worktrees.repo_root(cwd).is_some()
     }
 
     /// "Eliminar rama": stops the session, removes its worktree folder and
@@ -1113,7 +1088,6 @@ fn main() -> Result<(), slint::PlatformError> {
         finishes: RefCell::default(),
         changes: Arc::new(GitChanges),
         worktrees: Arc::new(GitWorktrees),
-        worktrees_dir: data.join("worktrees"),
         changes_rx: RefCell::default(),
         change_data: RefCell::default(),
         perm_lines: Rc::new(VecModel::default()),

@@ -231,7 +231,7 @@ impl LiveState {
                 self.failed = !ok;
             }
             // The options live with the process (see `LiveSessions`).
-            AgentEvent::ModeChanged { .. } => {}
+            AgentEvent::ModeChanged { .. } | AgentEvent::WorktreeEntered { .. } => {}
             AgentEvent::Exited => {
                 self.busy = false;
                 self.tool = None;
