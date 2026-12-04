@@ -15,6 +15,7 @@ use flowba::domain::{
 };
 use flowba::infrastructure::claude_settings::SettingsError;
 use flowba::infrastructure::desktop::DesktopError;
+use flowba::infrastructure::error_log::PreviousRun;
 use flowba::infrastructure::hook_setup::HookError;
 use flowba::infrastructure::terminal::{ClaudeLaunch, LaunchError, claude_command_line};
 use flowba::infrastructure::updater::StartUpdateError;
@@ -179,6 +180,17 @@ pub fn folder_rows(cards: &[SessionCard]) -> Vec<FolderRow> {
         }
     }
     out
+}
+
+/// Where the message box over the cards starts a new session: the folder
+/// being looked at, or under "Todas" the one used last. `(cwd, title)`.
+pub fn compose_folder(cards: &[SessionCard], selected: &str) -> Option<(String, String)> {
+    let card = if selected.is_empty() {
+        cards.iter().max_by_key(|c| c.last_event_at)
+    } else {
+        cards.iter().find(|c| c.group == selected)
+    }?;
+    Some((card.group.clone(), card.project.clone()))
 }
 
 /// The cards of one folder (`""`: every folder), in the overview's order.
@@ -413,6 +425,20 @@ pub fn diff_rows(file: &FileChange) -> (Vec<DiffRow>, String) {
         String::new()
     };
     (rows, note)
+}
+
+/// The crash notice: what broke and where, or that nothing was recorded.
+pub fn es_crash_detail(previous: &PreviousRun) -> String {
+    match previous {
+        PreviousRun::Clean => String::new(),
+        PreviousRun::Panicked(what) => format!(
+            "Error: {what}. El registro tiene la traza completa; compártelo para poder repararlo."
+        ),
+        PreviousRun::Vanished => "No dejó ningún error registrado: la cerraron desde fuera \
+             (Administrador de tareas, apagado, otro programa) o falló Windows por debajo. \
+             No hay traza que mostrar."
+            .to_string(),
+    }
 }
 
 pub fn es_host_error(e: &HostError) -> String {
@@ -753,6 +779,39 @@ mod tests {
     };
 
     const T0: Millis = 1_780_000_000_000;
+
+    #[test]
+    fn the_box_over_the_cards_writes_to_the_folder_shown_or_the_last_used() {
+        use flowba::application::overview::build_cards;
+        let mut cards = build_cards(&sessions(), &sample_timeline(), &[], T0 + 120_000);
+        assert!(cards.len() >= 2);
+        cards[0].group = r"C:\dev\api".into();
+        cards[0].project = "api".into();
+        cards[0].last_event_at = T0;
+        cards[1].group = r"C:\dev\web".into();
+        cards[1].project = "web".into();
+        cards[1].last_event_at = T0 + 10;
+        cards.truncate(2);
+        assert_eq!(
+            compose_folder(&cards, ""),
+            Some((r"C:\dev\web".into(), "web".into()))
+        );
+        assert_eq!(
+            compose_folder(&cards, r"C:\dev\api"),
+            Some((r"C:\dev\api".into(), "api".into()))
+        );
+        assert_eq!(compose_folder(&[], ""), None);
+    }
+
+    #[test]
+    fn the_crash_notice_names_the_error_or_says_there_is_none() {
+        let panicked = es_crash_detail(&PreviousRun::Panicked(
+            "index out of bounds (src/main.rs:10:5)".into(),
+        ));
+        assert!(panicked.contains("index out of bounds (src/main.rs:10:5)"));
+        assert!(es_crash_detail(&PreviousRun::Vanished).contains("desde fuera"));
+        assert_eq!(es_crash_detail(&PreviousRun::Clean), "");
+    }
 
     fn event(id: i64, session: &str, kind: EventKind, tool: Option<&str>) -> Event {
         Event {

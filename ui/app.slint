@@ -1603,6 +1603,8 @@ component HookBanner inherits Rectangle {
 
 // Top of the timeline when the previous run ended without closing.
 component CrashBanner inherits Rectangle {
+    // What broke and where, or that nothing was recorded.
+    in property <string> detail;
     callback open-log();
     callback dismiss();
 
@@ -1628,7 +1630,7 @@ component CrashBanner inherits Rectangle {
                 font-weight: 600;
             }
             Text {
-                text: "Lo que pasó quedó en el registro de errores. Compártelo para poder repararlo.";
+                text: root.detail;
                 color: Theme.on-surface-variant;
                 font-size: 12px;
                 wrap: word-wrap;
@@ -2361,6 +2363,10 @@ export component AppWindow inherits Window {
     // "" shows every folder's sessions.
     in-out property <string> selected-folder;
     in property <string> folder-title;
+    // Where the box over the cards starts a session: the folder shown, or
+    // under "Todas" the one used last ("" when there is none).
+    in property <string> compose-folder;
+    in property <string> compose-folder-title;
     in property <int> folder-branches;
     // The overview shows "cards" or the global "activity".
     in-out property <string> overview-tab: "cards";
@@ -2474,6 +2480,7 @@ export component AppWindow inherits Window {
     in property <string> data-path;
     // The previous run ended without closing (crash or forced close).
     in-out property <bool> crashed;
+    in property <string> crash-detail;
 
     callback select-session(string);
     callback search-changed(string);
@@ -2645,6 +2652,7 @@ export component AppWindow inherits Window {
             spacing: 16px;
 
             if root.crashed: CrashBanner {
+                detail: root.crash-detail;
                 open-log => { root.open-error-log(); }
                 dismiss => { root.crashed = false; }
             }
@@ -3267,11 +3275,13 @@ export component AppWindow inherits Window {
             }
             // In a session: writes to it (reopening it if needed). Over a
             // folder's cards: starts a new session there with the message.
-            if root.live || root.selected-session != "" || root.selected-folder != "": Composer {
+            if root.live || root.selected-session != "" || root.compose-folder != "": Composer {
                 busy: root.live && root.live-busy;
                 placeholder: root.selected-session != ""
                     ? (root.live ? "Escríbele a Claude (Shift+Enter: nueva línea)" : "Escríbele para continuar esta sesión")
-                    : "Escribe para empezar una sesión nueva en " + root.folder-title;
+                    : root.selected-folder != ""
+                        ? "Escribe para empezar una sesión nueva en " + root.compose-folder-title
+                        : "Escribe para empezar una sesión nueva en " + root.compose-folder-title + " (la última usada)";
                 mode: root.live-mode;
                 model: root.live-model;
                 effort: root.live-effort;

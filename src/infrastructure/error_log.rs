@@ -120,11 +120,59 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-/// Marks this run as started. Returns true when the previous run left its
-/// marker behind, i.e. it ended without [`end_run`] (crash or forced close).
-pub fn begin_run(logs_dir: &Path) -> bool {
+/// How the previous run ended, read from the marker it left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviousRun {
+    /// It closed through [`end_run`] (or there was none).
+    Clean,
+    /// It panicked: the message and where (`file:line:col`).
+    Panicked(String),
+    /// It ended without closing and without a panic: killed from outside
+    /// (Task Manager, shutdown) or a native crash.
+    Vanished,
+}
+
+impl PreviousRun {
+    pub fn crashed(&self) -> bool {
+        *self != Self::Clean
+    }
+}
+
+const PANIC_PREFIX: &str = "panic: ";
+
+/// Notes a panic in the marker, so the next start can say what it was.
+/// `summary`: one line, message and location.
+pub fn record_panic(logs_dir: &Path, summary: &str) {
+    let line = summary.lines().next().unwrap_or("").trim();
+    if let Ok(mut file) = OpenOptions::new()
+        .append(true)
+        .open(logs_dir.join(RUNNING_MARKER))
+    {
+        let _ = writeln!(file, "{PANIC_PREFIX}{line}");
+    }
+}
+
+/// The one-line summary of a panic for [`record_panic`].
+pub fn panic_summary(message: &str, location: Option<&str>) -> String {
+    let first = message.lines().next().unwrap_or("").trim();
+    match location {
+        Some(at) => format!("{first} ({at})"),
+        None => first.to_string(),
+    }
+}
+
+/// Marks this run as started and tells how the previous one ended.
+pub fn begin_run(logs_dir: &Path) -> PreviousRun {
     let marker = logs_dir.join(RUNNING_MARKER);
-    let crashed = marker.exists();
+    let previous = match std::fs::read_to_string(&marker) {
+        Err(_) => PreviousRun::Clean,
+        Ok(text) => text
+            .lines()
+            .find_map(|l| l.strip_prefix(PANIC_PREFIX))
+            .map_or(PreviousRun::Vanished, |p| {
+                PreviousRun::Panicked(p.trim().to_string())
+            }),
+    };
     let _ = std::fs::create_dir_all(logs_dir);
     let _ = std::fs::write(
         &marker,
@@ -134,7 +182,7 @@ pub fn begin_run(logs_dir: &Path) -> bool {
             Local::now().to_rfc3339()
         ),
     );
-    crashed
+    previous
 }
 
 /// Marks this run as closed cleanly.
