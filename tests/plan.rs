@@ -213,3 +213,54 @@ fn a_call_both_the_hook_and_the_stream_report_counts_once() {
     assert!(timeline.plan(&s).is_none());
     assert!(!timeline.new_request(&s), "nothing left to clear");
 }
+
+#[test]
+fn a_claude_desktop_plan_closes_its_step_when_the_turn_ends() {
+    let tool = "mcp__ccd_turn__update_plan";
+    let mut plan = Plan::default();
+    plan.apply(
+        tool,
+        &json!({"items": [
+            {"content": "A", "status": "completed"},
+            {"content": "B", "status": "in_progress"},
+            {"content": "C", "status": "pending"},
+        ]}),
+        None,
+    );
+    assert!(plan.turn_ended());
+    assert_eq!(
+        statuses(&plan),
+        [
+            ("A", StepStatus::Done),
+            ("B", StepStatus::Done),
+            ("C", StepStatus::Pending),
+        ]
+    );
+
+    // TodoWrite says when a step is done; the end of a turn changes nothing.
+    let mut todo_plan = Plan::default();
+    todo_plan.apply(
+        "TodoWrite",
+        &json!({"todos": [todo("Uno", "in_progress")]}),
+        None,
+    );
+    assert!(!todo_plan.turn_ended());
+    assert_eq!(statuses(&todo_plan), [("Uno", StepStatus::Active)]);
+}
+
+#[test]
+fn the_end_of_a_turn_reaches_the_timelines_plan() {
+    let mut timeline = Timeline::default();
+    let items = json!({"items": [
+        {"content": "A", "status": "completed"},
+        {"content": "B", "status": "in_progress"},
+    ]});
+    apply(
+        &mut timeline,
+        1,
+        &common::post_tool("s", "t1", "mcp__ccd_turn__update_plan", items, json!({})),
+    );
+    apply(&mut timeline, 2, &common::stop("s"));
+    let plan = timeline.plan(&common_sid("s")).expect("plan kept");
+    assert_eq!(plan.done(), 2, "the step under way is checked off");
+}
