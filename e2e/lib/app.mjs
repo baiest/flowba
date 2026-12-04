@@ -26,7 +26,9 @@ export async function launch() {
     await driver.switchToWindow(handle);
     if ((await driver.getTitle()).startsWith("Flowba")) break;
   }
-  return new Flowba(driver);
+  const flowba = new Flowba(driver);
+  flowba.focus();
+  return flowba;
 }
 
 export class Flowba {
@@ -68,10 +70,29 @@ export class Flowba {
 
   /** Types into the message box and sends. */
   async say(text) {
+    this.focus();
     const box = await this.waitFor("Mensaje");
     await box.click();
     await box.addValue(text);
     await this.click("Enviar");
+  }
+
+  /** Restores Flowba, fits it to the screen and gives it the keyboard. */
+  focus() {
+    const script = `
+      Add-Type -TypeDefinition @'
+      using System; using System.Runtime.InteropServices;
+      public static class W {
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool r);
+      }
+'@
+      $p = Get-Process flowba | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+      [W]::ShowWindow($p.MainWindowHandle, 9) | Out-Null
+      [W]::MoveWindow($p.MainWindowHandle, 0, 0, 1024, 720, $true) | Out-Null
+      [W]::SetForegroundWindow($p.MainWindowHandle) | Out-Null`;
+    execFileSync("powershell", ["-NoProfile", "-Command", script]);
   }
 
   /** The whole screen. The window's own screenshot comes out blank for GPU-drawn apps. */
