@@ -5,7 +5,7 @@ mod common;
 use flowba::application::normalize::normalize;
 use flowba::application::overview::{
     Activity, ActivitySummary, FinishNotifier, Need, activity_text_es, apply_worktrees,
-    build_cards, elapsed_es, filter_cards, same_folder, summarize_latest_turn,
+    build_cards, filter_cards, same_folder, summarize_latest_turn,
 };
 use flowba::application::timeline::Timeline;
 use flowba::domain::{
@@ -159,9 +159,10 @@ fn a_working_session_shows_its_latest_activity() {
     }
     let sessions = [session("w", "api", SessionStatus::Active, T0 + 2_000)];
     let cards = build_cards(&sessions, &timeline, &[], NOW);
-    assert_eq!(cards[0].doing, "Ejecutando cargo test");
+    assert_eq!(cards[0].activity, Activity::Running);
+    assert_eq!(cards[0].doing_object.as_deref(), Some("cargo test"));
     // Started at T0 + 2 s, now is T0 + 10 min.
-    assert_eq!(cards[0].doing_for.as_deref(), Some("9 min"));
+    assert_eq!(cards[0].doing_for, Some(598_000));
     assert_eq!(cards[0].headline, "", "the doing line says it all");
 }
 
@@ -197,15 +198,6 @@ fn a_card_says_what_was_asked_and_where_the_plan_is() {
     assert_eq!((card.plan_done, card.plan_total), (2, 6));
     let shown: Vec<_> = card.steps.iter().map(|s| s.text.as_str()).collect();
     assert_eq!(shown, ["Paso 2", "Paso 3", "Paso 4", "Paso 5"]);
-}
-
-#[test]
-fn elapsed_time_reads_short() {
-    assert_eq!(elapsed_es(45_000), "45 s");
-    assert_eq!(elapsed_es(8 * 60_000 + 30_000), "8 min");
-    assert_eq!(elapsed_es(3_600_000), "1 h");
-    assert_eq!(elapsed_es(3_900_000), "1 h 5 min");
-    assert_eq!(elapsed_es(-5), "0 s");
 }
 
 #[test]

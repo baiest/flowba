@@ -132,11 +132,11 @@ pub struct SessionCard {
     pub status: SessionStatus,
     pub need: Need,
     pub activity: Activity,
-    /// The activity and what it acts on: "Ejecutando cargo test",
-    /// "Editando main.rs"; just "Pensando" when there is nothing to name.
-    pub doing: String,
-    /// How long the current step has been going ("8 min"), while it works.
-    pub doing_for: Option<String>,
+    /// What the current activity acts on: the command's first line, the
+    /// file name or the description. `None` when there is nothing to name.
+    pub doing_object: Option<String>,
+    /// How long the current step has been going, while it works.
+    pub doing_for: Option<Millis>,
     /// The person's latest message to it, so a glance tells what it is on.
     pub asked: Option<String>,
     /// A few steps of its plan around the one under way (see `plan_window`).
@@ -144,8 +144,8 @@ pub struct SessionCard {
     /// Steps done and in all, when it keeps a plan.
     pub plan_done: usize,
     pub plan_total: usize,
-    /// One line: what it needs, or how it ended (empty while it works: see
-    /// `doing`).
+    /// One line: what it needs, or how it ended (empty while it works: the
+    /// activity and `doing_object` say it).
     pub headline: String,
     pub last_message: Option<String>,
     /// When Claude's latest message arrived, i.e. when its turn ended.
@@ -210,7 +210,7 @@ fn headline(session: &Session, need: Need, waiting_on: Option<&AttentionItem>) -
             Some(text) => format!("Terminó: {text}"),
             None => "Terminó".to_string(),
         },
-        // `doing` says it, with what.
+        // The activity and `doing_object` say it.
         Need::Working => String::new(),
         Need::Idle if session.status == SessionStatus::Done => "Cerrada".to_string(),
         Need::Idle => match last {
@@ -220,14 +220,13 @@ fn headline(session: &Session, need: Need, waiting_on: Option<&AttentionItem>) -
     }
 }
 
-/// The activity and what it acts on, from the session's latest step.
-fn doing_of(activity: Activity, latest: Option<&TimelineEntry>) -> String {
-    let label = activity.label_es();
+/// What the activity acts on, from the session's latest step.
+fn object_of(activity: Activity, latest: Option<&TimelineEntry>) -> Option<String> {
     let acts_on = matches!(
         activity,
         Activity::Editing | Activity::Running | Activity::Reading | Activity::Searching
     );
-    let object = latest.filter(|_| acts_on).and_then(|e| {
+    latest.filter(|_| acts_on).and_then(|e| {
         let name = |path: &str| {
             let trimmed = path.trim_end_matches(['/', '\\']);
             trimmed
@@ -245,11 +244,8 @@ fn doing_of(activity: Activity, latest: Option<&TimelineEntry>) -> String {
                 let d = d.split_once(": ").map_or(d, |(_, rest)| rest);
                 (!d.trim().is_empty()).then(|| first_line(d).to_string())
             })
-    });
-    match object {
-        Some(o) => format!("{label} {}", truncate(o.trim(), DOING_OBJECT_MAX_CHARS)),
-        None => label.to_string(),
-    }
+            .map(|o| truncate(o.trim(), DOING_OBJECT_MAX_CHARS))
+    })
 }
 
 /// How many plan steps a card shows.
@@ -273,19 +269,6 @@ pub fn plan_window(plan: &Plan) -> Vec<Step> {
         .take(PLAN_STEPS_SHOWN)
         .cloned()
         .collect()
-}
-
-/// "45 s", "8 min", "1 h 5 min".
-pub fn elapsed_es(ms: Millis) -> String {
-    let secs = ms.max(0) / 1000;
-    match secs {
-        0..60 => format!("{secs} s"),
-        60..3600 => format!("{} min", secs / 60),
-        _ => match (secs / 3600, secs % 3600 / 60) {
-            (h, 0) => format!("{h} h"),
-            (h, m) => format!("{h} h {m} min"),
-        },
-    }
 }
 
 /// Cards for every session, ordered by what needs the human first, then the
@@ -347,7 +330,7 @@ pub fn build_cards(
             let doing_for = latest
                 .get(&s.id)
                 .filter(|_| need == Need::Working)
-                .map(|e| elapsed_es(now - e.started_at));
+                .map(|e| (now - e.started_at).max(0));
             let title = display_title(s, timeline);
             // Not when the title already is that message.
             let asked = asked
@@ -364,7 +347,7 @@ pub fn build_cards(
                 status: s.status,
                 need,
                 activity,
-                doing: doing_of(activity, latest.get(&s.id).copied()),
+                doing_object: object_of(activity, latest.get(&s.id).copied()),
                 doing_for,
                 steps: plan.map(plan_window).unwrap_or_default(),
                 plan_done: plan.map_or(0, Plan::done),
