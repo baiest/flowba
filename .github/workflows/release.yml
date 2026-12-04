@@ -3,8 +3,9 @@
 # pressed "Publish release". See docs/RELEASING.md (release notes come from
 # packaging/release-notes.md + the version's CHANGELOG.md section).
 #
-# On a pull request to main (develop -> main) it is a dry run: same build and
-# packaging, no tests (CI runs them) and no release.
+# Tests are not repeated here: main only gets code through a PR whose CI was
+# green. On a pull request to main (develop -> main) it is a dry run: same
+# build and packaging, no release.
 name: Release
 
 on:
@@ -68,9 +69,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Test
-        if: github.event_name == 'push'
-        run: cargo test --locked
       - name: Build
         run: cargo build --release --locked
       - name: Smoke test
@@ -98,25 +96,50 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  macos-build:
+    # Both architectures at once, on two machines, instead of one after the other.
+    name: macOS build (${{ matrix.target }})
+    needs: version
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-bin-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/flowba
+            target/${{ matrix.target }}/release/flowba-hook
+          if-no-files-found: error
+          retention-days: 1
+
   macos:
     name: macOS app (universal)
-    needs: version
+    needs: [version, macos-build]
     runs-on: macos-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
         with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - name: Test
-        if: github.event_name == 'push'
-        run: cargo test --locked
-      - name: Build (Apple Silicon)
-        run: cargo build --release --locked --target aarch64-apple-darwin
-      - name: Build (Intel)
-        run: cargo build --release --locked --target x86_64-apple-darwin
+          pattern: macos-bin-*
+      - name: Put the binaries where bundle.sh expects them
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            mkdir -p "target/$t/release"
+            cp "macos-bin-$t"/* "target/$t/release/"
+            chmod +x "target/$t/release/"*
+          done
       - name: Smoke test
         run: |
           out="$(target/aarch64-apple-darwin/release/flowba-hook --version)"
@@ -144,6 +167,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          # Only the finished packages, not the per-architecture macOS binaries.
+          pattern: "{windows,macos}"
           merge-multiple: true
       - name: Checksums
         working-directory: dist

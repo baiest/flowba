@@ -7,6 +7,12 @@ import { ListView, ScrollView } from "std-widgets.slint";
 
 // status: "active" | "waiting" | "error" | "done"
 // need: "needs-you" | "finished" | "working" | "idle"
+// One step of a session's plan. status: done | active | pending.
+export struct PlanStep {
+    text: string,
+    status: string,
+}
+
 export struct SidebarRow {
     title: string,
     project: string,
@@ -14,10 +20,6 @@ export struct SidebarRow {
     headline: string,
     ago: string,
     status: string,
-    // A folder heading (title = project, ago = how many sessions), not a session.
-    header: bool,
-    // For a heading: its sessions are hidden.
-    folded: bool,
     need: string,
     // What it is doing, as an icon: thinking | editing | running | reading |
     // searching | waiting | error | done | idle.
@@ -29,6 +31,33 @@ export struct SidebarRow {
     pending: int,
     // Folder where "+ Nueva sesión aquí" opens a new Claude Code session.
     cwd: string,
+    // Its own git branch ("" when it works in the project folder).
+    branch: string,
+    // The activity and what it acts on ("Ejecutando cargo test").
+    doing: string,
+    // How long that has been going ("8 min"), while it works.
+    doing-for: string,
+    // The person's latest message to it.
+    asked: string,
+    // Up to four steps of its plan around the one under way (text "" = none).
+    step1: PlanStep,
+    step2: PlanStep,
+    step3: PlanStep,
+    step4: PlanStep,
+    plan-done: int,
+    plan-total: int,
+}
+
+// A project folder in the sidebar.
+export struct FolderRow {
+    title: string,
+    cwd: string,
+    count: int,
+    // Unattended inbox items of its sessions.
+    pending: int,
+    active: int,
+    // Sessions with their own branch.
+    branches: int,
 }
 
 // A file that differs from the last commit. kind: modified | added | deleted |
@@ -142,6 +171,21 @@ global Icons {
     out property <string> error: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z";
     out property <string> sparkle: "M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z";
     out property <string> pause: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z";
+    out property <string> send: "M2.01 21 23 12 2.01 3 2 10l15 2-15 2z";
+    out property <string> stop: "M6 6h12v12H6z";
+    out property <string> bell: "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z";
+    out property <string> back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
+    out property <string> plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+    out property <string> trash: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
+    out property <string> diff: "M18 23H4c-1.1 0-2-.9-2-2V7h2v14h14v2zM15 1H8c-1.1 0-1.99.9-1.99 2L6 17c0 1.1.89 2 1.99 2H19c1.1 0 2-.9 2-2V7l-6-6zm1.5 14h-6v-2h6v2zm0-6h-2v2h-2V9h-2V7h2V5h2v2h2v2z";
+    out property <string> branch: "M14 4l2.29 2.29-2.88 2.88 1.42 1.42 2.88-2.88L20 10V4zm-4 0H4v6l2.29-2.29 4.71 4.7V20h2v-8.41l-5.29-5.3z";
+    out property <string> play: "M8 5v14l11-7z";
+    out property <string> broom: "M16 11h-1V3c0-1.1-.9-2-2-2h-2c-1.1 0-2 .9-2 2v8H8c-2.76 0-5 2.24-5 5v7h18v-7c0-2.76-2.24-5-5-5zm3 10h-2v-3c0-.55-.45-1-1-1s-1 .45-1 1v3h-2v-3c0-.55-.45-1-1-1s-1 .45-1 1v3H9v-3c0-.55-.45-1-1-1s-1 .45-1 1v3H5v-5c0-1.65 1.35-3 3-3h8c1.65 0 3 1.35 3 3v5z";
+    out property <string> close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
+    out property <string> fork: "M14 4l2.29 2.29-2.88 2.88 1.42 1.42 2.88-2.88L20 10V4zm-4 0H4v6l2.29-2.29 4.71 4.7V20h2v-8.41l-5.29-5.3z";
+    out property <string> check: "M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+    out property <string> bolt: "M11 21h-1l1-7H7.5c-.88 0-.33-.75-.31-.78C8.48 10.94 10.42 7.54 13.01 3h1l-1 7h3.51c.4 0 .62.19.4.66C12.97 17.55 11 21 11 21z";
+    out property <string> shield: "M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z";
     out property <string> stacks:"M12 2 2 7l10 5 10-5-10-5zm0 13-7.5-3.75L2 12.5l10 5 10-5-2.5-1.25L12 15zm0 5-7.5-3.75L2 17.5l10 5 10-5-2.5-1.25L12 20z";
 }
 
@@ -467,10 +511,50 @@ component AllSessionsEntry inherits Rectangle {
     }
 }
 
+// The branch a session works on: a fork icon and its name.
+component BranchTag inherits Rectangle {
+    in property <string> branch;
+    accessible-role: text;
+    accessible-label: "Rama " + root.branch;
+    border-radius: 4px;
+    background: Theme.secondary.transparentize(0.85);
+    border-width: 1px;
+    border-color: Theme.secondary.transparentize(0.7);
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        spacing: 4px;
+        VerticalLayout {
+            alignment: center;
+            Icon { commands: Icons.fork; width: 12px; height: 12px; fill: Theme.secondary; }
+        }
+        Text {
+            accessible-role: none;
+            text: root.branch;
+            color: Theme.secondary;
+            font-family: Theme.mono;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
 component MenuItem inherits Rectangle {
     in property <string> title;
     in property <string> detail;
+    // A setting that is on or off: draws a check box before the title.
+    in property <bool> checkable;
+    in property <bool> checked;
     callback clicked();
+    accessible-role: button;
+    accessible-checkable: checkable;
+    accessible-checked: checked;
+    accessible-label: root.title;
+    accessible-description: root.detail;
+    accessible-action-default => { root.clicked(); }
     border-radius: 6px;
     background: touch.has-hover ? Theme.container-high : transparent;
     touch := TouchArea {
@@ -480,11 +564,29 @@ component MenuItem inherits Rectangle {
     VerticalLayout {
         padding: 8px;
         spacing: 2px;
-        Text {
-            text: root.title;
-            color: Theme.on-surface;
-            font-size: 12px;
-            font-weight: 500;
+        HorizontalLayout {
+            spacing: 6px;
+            if root.checkable: Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: root.checked ? Theme.primary : Theme.outline;
+                background: root.checked ? Theme.primary.transparentize(0.8) : transparent;
+                if root.checked: Icon {
+                    commands: Icons.check;
+                    width: 12px;
+                    height: 12px;
+                    fill: Theme.primary;
+                }
+            }
+            Text {
+                text: root.title;
+                color: Theme.on-surface;
+                font-size: 12px;
+                font-weight: 500;
+                horizontal-stretch: 1;
+            }
         }
         Text {
             text: root.detail;
@@ -497,8 +599,14 @@ component MenuItem inherits Rectangle {
 
 // "+ Nueva sesión" with a small menu: pick a folder or start without one.
 component NewSessionEntry inherits Rectangle {
+    // New sessions in a git repository get their own worktree and branch.
+    in property <bool> isolate;
     callback pick-folder();
     callback no-project();
+    callback set-isolate(bool);
+    accessible-role: button;
+    accessible-label: "Nueva sesión";
+    accessible-action-default => { menu.show(); }
     border-radius: 6px;
     background: touch.has-hover ? Theme.container : transparent;
     animate background { duration: Theme.fast; }
@@ -549,145 +657,690 @@ component NewSessionEntry inherits Rectangle {
                     detail: "En ~/Flowba/Sin proyecto, para preguntas sueltas.";
                     clicked => { menu.close(); root.no-project(); }
                 }
+                Rectangle { height: 1px; background: Theme.outline-variant; }
+                MenuItem {
+                    title: "Rama propia al cambiar código";
+                    checkable: true;
+                    checked: root.isolate;
+                    detail: root.isolate
+                        ? "En un repositorio git, cuando Claude empieza a cambiar código abre una rama y carpeta propias, con el nombre de la tarea."
+                        : "Las sesiones trabajan en la carpeta del proyecto.";
+                    clicked => { root.set-isolate(!root.isolate); }
+                }
             }
         }
     }
 }
 
-component SidebarEntry inherits Rectangle {
-    in property <SidebarRow> entry;
+// A project folder: its sessions open as cards in the main area.
+component FolderEntry inherits Rectangle {
+    in property <FolderRow> folder;
     in property <bool> selected;
     callback clicked();
     accessible-role: button;
-    accessible-label: entry.title;
-    accessible-description: entry.label;
+    accessible-label: "Carpeta " + folder.title;
     accessible-action-default => { root.clicked(); }
-
-    border-radius: 8px;
-    background: selected ? Theme.container-high
-        : touch.has-hover ? Theme.container
-        : transparent;
+    border-radius: 6px;
+    background: selected ? Theme.container-high : touch.has-hover ? Theme.container : transparent;
     animate background { duration: Theme.fast; }
-
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-
     HorizontalLayout {
         Rectangle {
             width: root.selected ? 2px : 0px;
             background: Theme.primary;
             animate width { duration: Theme.medium; easing: ease-out; }
         }
-        VerticalLayout {
-            padding: 10px;
-            spacing: 4px;
-            HorizontalLayout {
-                spacing: 8px;
-                VerticalLayout {
-                    alignment: center;
-                    ActivityBadge { kind: entry.activity; size: 22px; }
+        HorizontalLayout {
+            padding: 8px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    commands: Icons.folder;
+                    fill: root.selected ? Theme.on-surface : Theme.on-surface-variant;
                 }
+            }
+            Text {
+                text: folder.title;
+                color: Theme.on-surface;
+                font-size: 13px;
+                font-weight: 500;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if folder.active > 0: VerticalLayout {
+                alignment: center;
+                StatusDot { status: "active"; }
+            }
+            if folder.pending > 0: VerticalLayout {
+                alignment: center;
+                Pill { label: folder.pending; tone: Theme.tertiary; tinted: true; }
+            }
+            Text {
+                text: folder.count;
+                color: Theme.outline;
+                font-family: Theme.mono;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// One session in the grid: what it does, what it needs, where it works.
+// A plan step on a card: a check when done, a turning dot while under way,
+// an empty ring when still to do.
+component PlanStepLine inherits HorizontalLayout {
+    in property <PlanStep> step;
+    // The session is working: the active step's dot turns.
+    in property <bool> live;
+    spacing: 7px;
+    height: 17px;
+    property <bool> done: step.status == "done";
+    property <bool> active: step.status == "active";
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 6px;
+        border-width: root.done ? 0px : 1.5px;
+        border-color: root.active ? Theme.primary : Theme.outline;
+        background: root.done ? Theme.primary.transparentize(0.75) : transparent;
+        if root.done: Path {
+            width: 9px;
+            height: 9px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            fill: Theme.primary;
+            commands: Icons.check;
+        }
+        if root.active: Rectangle {
+            property <angle> turn: root.live ? Math.mod(animation-tick() / 1ms, 1200) / 1200 * 360deg : 0deg;
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.primary;
+            x: parent.width / 2 + 3.5px * cos(turn) - self.width / 2;
+            y: parent.height / 2 + 3.5px * sin(turn) - self.height / 2;
+        }
+    }
+    Text {
+        accessible-role: text;
+        accessible-label: (root.done ? "Paso hecho: " : root.active ? "Paso en curso: " : "Paso pendiente: ") + root.step.text;
+        text: root.step.text;
+        color: root.active ? Theme.on-surface
+            : root.done ? Theme.outline
+            : Theme.on-surface-variant;
+        font-size: 11.5px;
+        font-weight: root.active ? 600 : 400;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+}
+
+component SessionTile inherits Rectangle {
+    in property <SidebarRow> entry;
+    // Which folder it is in: shown when the grid mixes folders.
+    in property <bool> show-project;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: "Abrir sesión " + entry.title;
+    accessible-description: entry.doing;
+    accessible-action-default => { root.clicked(); }
+
+    property <bool> calling: entry.need == "needs-you";
+    property <bool> working: entry.need == "working";
+    clip: true;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: calling ? Theme.tertiary.transparentize(0.3)
+        : touch.has-hover ? Theme.outline
+        : Theme.outline-variant;
+    background: touch.has-hover ? Theme.container : Theme.surface-low;
+    animate background, border-color { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                ActivityBadge { kind: entry.activity; size: 28px; }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
                 Text {
                     text: entry.title;
                     color: Theme.on-surface;
                     font-size: 13px;
                     font-weight: 600;
                     overflow: elide;
-                    horizontal-stretch: 1;
                 }
-                if entry.pending > 0: VerticalLayout {
-                    alignment: center;
-                    Pill {
-                        label: entry.pending;
-                        tone: Theme.tertiary;
-                        tinted: true;
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    Text {
+                        accessible-role: none;
+                        text: entry.doing;
+                        color: entry.need == "needs-you" ? Theme.tertiary
+                            : entry.activity == "error" ? Theme.error
+                            : root.working ? Theme.primary
+                            : Theme.on-surface-variant;
+                        font-size: 11px;
+                        overflow: elide;
+                        horizontal-stretch: 0;
+                    }
+                    // How long, never cut by a long command.
+                    if entry.doing-for != "": Text {
+                        accessible-role: none;
+                        text: "· " + entry.doing-for;
+                        color: Theme.outline;
+                        font-size: 11px;
+                        horizontal-stretch: 0;
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if entry.pending > 0: VerticalLayout {
+                alignment: center;
+                Pill { label: entry.pending; tone: Theme.tertiary; tinted: true; }
+            }
+            Text {
+                text: entry.ago;
+                color: Theme.outline;
+                font-family: Theme.mono;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+        // What the person last asked it.
+        if entry.asked != "": HorizontalLayout {
+            spacing: 5px;
+            Text {
+                text: "Tú:";
+                color: Theme.outline;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+            Text {
+                text: entry.asked;
+                color: Theme.on-surface-variant;
+                font-size: 11.5px;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        // Its plan: where it is and what is left.
+        if entry.plan-total > 0: VerticalLayout {
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    height: 3px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 1.5px;
+                    background: Theme.outline-variant;
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * entry.plan-done / max(1, entry.plan-total);
+                        border-radius: 1.5px;
+                        background: Theme.primary;
                     }
                 }
                 Text {
-                    text: entry.ago;
+                    text: entry.plan-done + "/" + entry.plan-total;
                     color: Theme.outline;
                     font-family: Theme.mono;
-                    font-size: 11px;
-                    vertical-alignment: center;
+                    font-size: 10.5px;
                 }
             }
-            HorizontalLayout {
-                padding-left: 30px;
-                Text {
-                    // Words only where the person must act; otherwise one word.
-                    text: entry.need == "needs-you" || entry.need == "finished" ? entry.headline : entry.label;
-                    color: entry.need == "needs-you" ? Theme.tertiary
-                        : entry.need == "finished" ? Theme.primary
-                        : Theme.on-surface-variant;
-                    font-size: 12px;
-                    overflow: elide;
-                }
+            if entry.step1.text != "": PlanStepLine { step: entry.step1; live: root.working; }
+            if entry.step2.text != "": PlanStepLine { step: entry.step2; live: root.working; }
+            if entry.step3.text != "": PlanStepLine { step: entry.step3; live: root.working; }
+            if entry.step4.text != "": PlanStepLine { step: entry.step4; live: root.working; }
+        }
+        // What it said or needs, two lines at most (one under a plan).
+        if entry.headline != "": Rectangle {
+            height: entry.plan-total > 0 ? 17px : 34px;
+            clip: true;
+            Text {
+                y: 0;
+                width: parent.width;
+                text: entry.headline;
+                color: entry.need == "needs-you" ? Theme.tertiary
+                    : entry.need == "finished" ? Theme.primary
+                    : Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+                vertical-alignment: top;
             }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            if root.show-project: Tag { label: entry.project; neutral: true; }
+            if entry.branch != "": BranchTag { branch: entry.branch; }
         }
     }
 }
 
-// Where the person writes to a session run inside Flowba. Enter sends.
-component Composer inherits Rectangle {
-    in property <bool> busy;
-    callback send(string);
-    callback stop();
+// Square icon-only button. Ghost: outlined, for secondary actions; its label
+// shows above it on hover and is what a screen reader (and the e2e) reads.
+component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> danger;
+    in property <bool> ghost;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    property <color> base: danger ? Theme.error : Theme.primary-container;
+    background: ghost
+        ? (touch.pressed ? Theme.container-highest : touch.has-hover ? Theme.container-high : transparent)
+        : (touch.pressed ? base.darker(0.15) : touch.has-hover ? base.brighter(0.1) : base);
+    border-width: ghost ? 1px : 0px;
+    border-color: Theme.outline-variant;
+    animate background { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.ghost
+            ? (root.danger ? Theme.error : touch.has-hover ? Theme.on-surface : Theme.on-surface-variant)
+            : (root.danger ? #690005 : Theme.on-primary-container);
+        commands: root.icon;
+    }
+    if root.ghost && touch.has-hover: Rectangle {
+        y: -self.height - 6px;
+        x: (root.width - self.width) / 2;
+        width: tip.preferred-width + 16px;
+        height: 22px;
+        border-radius: 4px;
+        background: Theme.container-highest;
+        border-width: 1px;
+        border-color: Theme.outline-variant;
+        tip := Text {
+            accessible-role: none;
+            text: root.label;
+            color: Theme.on-surface;
+            font-size: 11px;
+        }
+    }
+}
 
-    height: 40px;
+// A sub-agent of a live session, as its card shows it.
+export struct SubagentRow {
+    description: string,
+    kind: string,
+    // "running" | "done" | "failed"
+    status: string,
+    // What it is doing now, or its report once done.
+    activity: string,
+    // The last thing it wrote.
+    text: string,
+    // "3 herramientas · 12 s"
+    detail: string,
+}
+
+// One sub-agent: what it is for, what it is doing, how far it got.
+component SubagentCard inherits Rectangle {
+    in property <SubagentRow> agent;
+    property <bool> running: agent.status == "running";
+    width: 260px;
+    height: 96px;
     border-radius: 10px;
-    background: Theme.container;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.primary.transparentize(0.5) : Theme.outline-variant;
-
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 6px;
-        spacing: 8px;
-        Rectangle {
-            horizontal-stretch: 1;
-            input := TextInput {
-                accessible-role: text-input;
-                accessible-label: "Mensaje";
-                width: parent.width;
-                height: parent.height;
-                color: Theme.on-surface;
-                font-size: 13px;
-                vertical-alignment: center;
-                single-line: true;
-                enabled: !root.busy;
-                accepted => {
-                    if (self.text != "") {
-                        root.send(self.text);
-                        self.text = "";
-                    }
+    border-color: running ? Theme.primary.transparentize(0.6)
+        : agent.status == "failed" ? Theme.error.transparentize(0.5)
+        : Theme.outline-variant;
+    background: Theme.container;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                StatusDot {
+                    status: root.running ? "active" : root.agent.status == "failed" ? "error" : "done";
+                    size: 8px;
                 }
             }
-            if input.text == "": Text {
-                text: root.busy ? "Claude está trabajando…" : "Escríbele a Claude";
+            Text {
+                text: root.agent.description;
+                color: Theme.on-surface;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.agent.kind;
                 color: Theme.outline;
-                font-size: 13px;
+                font-size: 10px;
                 vertical-alignment: center;
-                width: parent.width;
-                height: parent.height;
             }
         }
+        Text {
+            text: root.agent.activity != "" ? root.agent.activity
+                : root.running ? "Empezando…"
+                : root.agent.status == "failed" ? "No terminó"
+                : "Terminó";
+            color: root.agent.status == "failed" ? Theme.error : Theme.on-surface-variant;
+            font-size: 12px;
+            overflow: elide;
+        }
+        Text {
+            text: root.agent.text;
+            color: Theme.outline;
+            font-size: 11px;
+            overflow: elide;
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text {
+            text: root.agent.detail;
+            color: Theme.outline;
+            font-family: Theme.mono;
+            font-size: 10px;
+        }
+    }
+}
+
+// One value a composer picker offers.
+export struct Choice {
+    value: string,
+    label: string,
+}
+
+// A choice under the message box, as plain text: "Opus", "Alto", "Manual".
+component PickerPill inherits Rectangle {
+    // For screen readers and tests only.
+    in property <string> title;
+    in property <string> value-label;
+    // What kind of choice it is.
+    in property <string> icon;
+    // Secondary text (the effort next to the model).
+    in property <bool> muted;
+    in property <bool> open;
+    callback clicked();
+    accessible-role: button;
+    // Only the title, so the current value is not a second element named
+    // like the choice chips.
+    accessible-label: root.title;
+    accessible-action-default => { root.clicked(); }
+    height: 22px;
+    border-radius: 6px;
+    background: root.open || touch.has-hover ? Theme.container-high : transparent;
+    animate background { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 5px;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon {
+                commands: root.icon;
+                width: 13px;
+                height: 13px;
+                fill: root.open || touch.has-hover ? Theme.on-surface-variant : Theme.outline;
+            }
+        }
+        Text {
+            accessible-role: none;
+            text: root.value-label;
+            color: root.open || touch.has-hover ? Theme.on-surface
+                : root.muted ? Theme.outline : Theme.on-surface-variant;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        // Always there, so hovering never shifts the row. Drawn, not a ▾
+        // glyph: Windows' UI font has none.
         VerticalLayout {
             alignment: center;
-            if root.busy: GhostButton {
-                text: "Interrumpir";
-                clicked => { root.stop(); }
+            Chevron { open: root.open; stroke: Theme.outline; }
+        }
+    }
+}
+
+// Where the person writes to a session run inside Flowba. Enter sends,
+// Shift+Enter starts a new line; long text wraps and the box grows up to
+// about eight lines, then scrolls.
+component Composer inherits VerticalLayout {
+    in property <bool> busy;
+    // What the empty box says; where the message goes.
+    in property <string> placeholder;
+    // Claude Code's names: "default" (manual) | "acceptEdits" | "plan" | "auto"
+    in property <string> mode;
+    // "" (Claude's default) | "fable" | "opus" | "sonnet" | "haiku"
+    in property <string> model;
+    // "" (Claude's default) | "low" | "medium" | "high" | "xhigh" | "max"
+    in property <string> effort;
+    // What "" (Claude Code's own choice) is, from its settings: never shown
+    // as "default", always as the model and effort it is.
+    in property <string> default-model-label;
+    in property <string> default-effort-label;
+    callback send(string);
+    callback stop();
+    // kind: "mode" | "model" | "effort"
+    callback set-option(string, string);
+
+    // Which picker shows its choices ("" for none).
+    property <string> open-picker;
+    property <[Choice]> modes: [
+        { value: "default", label: "Manual" },
+        { value: "acceptEdits", label: "Ediciones" },
+        { value: "plan", label: "Plan" },
+        { value: "auto", label: "Auto" },
+    ];
+    property <[Choice]> models: [
+        { value: "fable", label: "Fable" },
+        { value: "opus", label: "Opus" },
+        { value: "sonnet", label: "Sonnet" },
+        { value: "haiku", label: "Haiku" },
+        { value: "opusplan", label: "Opus Plan" },
+    ];
+    property <[Choice]> efforts: [
+        { value: "low", label: "Bajo" },
+        { value: "medium", label: "Medio" },
+        { value: "high", label: "Alto" },
+        { value: "xhigh", label: "Muy alto" },
+        { value: "max", label: "Máx" },
+    ];
+    property <length> max-input-height: 160px;
+
+    function mode-label() -> string {
+        return root.mode == "acceptEdits" ? "Ediciones"
+            : root.mode == "plan" ? "Plan"
+            : root.mode == "auto" ? "Automático"
+            : "Manual";
+    }
+    function model-label() -> string {
+        return root.model == "" ? root.default-model-label
+            : root.model == "opusplan" ? "Opus Plan"
+            : root.model == "fable" ? "Fable"
+            : root.model == "opus" ? "Opus"
+            : root.model == "sonnet" ? "Sonnet"
+            : root.model == "haiku" ? "Haiku"
+            : root.model;
+    }
+    function effort-label() -> string {
+        return root.effort == "" ? root.default-effort-label
+            : root.effort == "low" ? "Bajo"
+            : root.effort == "medium" ? "Medio"
+            : root.effort == "high" ? "Alto"
+            : root.effort == "xhigh" ? "Muy alto"
+            : root.effort == "max" ? "Máx"
+            : root.effort;
+    }
+    function current() -> string {
+        return root.open-picker == "mode" ? root.mode
+            : root.open-picker == "model" ? root.model
+            : root.effort;
+    }
+    function toggle(picker: string) {
+        root.open-picker = root.open-picker == picker ? "" : picker;
+    }
+    function submit() {
+        if (input.text != "" && !root.busy) {
+            root.send(input.text);
+            input.text = "";
+            flick.content-y = 0;
+        }
+    }
+
+    // As tall as its content: over the cards nothing else stretches.
+    vertical-stretch: 0;
+    spacing: 6px;
+
+    // The open picker's choices, above the box on its right.
+    if root.open-picker != "": HorizontalLayout {
+        spacing: 4px;
+        alignment: end;
+        for choice in (root.open-picker == "mode" ? root.modes
+                : root.open-picker == "model" ? root.models
+                : root.efforts): Chip {
+            label: choice.label;
+            active: root.current() == choice.value;
+            clicked => {
+                root.set-option(root.open-picker, choice.value);
+                root.open-picker = "";
             }
-            if !root.busy: PrimaryButton {
-                text: "Enviar";
-                clicked => {
-                    if (input.text != "") {
-                        root.send(input.text);
-                        input.text = "";
+        }
+    }
+
+    // The box: the message and, on its right, send (or stop).
+    Rectangle {
+        border-radius: 14px;
+        background: Theme.container;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.primary.transparentize(0.5) : Theme.outline-variant;
+        animate border-color { duration: Theme.fast; }
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 6px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 8px;
+
+            // Wraps instead of widening the window.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Rectangle {
+                    min-width: 0px;
+                    height: min(max(input.preferred-height, 20px), root.max-input-height);
+                    flick := Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: self.width;
+                        content-height: max(input.preferred-height, self.height);
+                        input := TextInput {
+                            accessible-role: text-input;
+                            accessible-label: "Mensaje";
+                            width: flick.width;
+                            height: max(self.preferred-height, flick.height);
+                            color: Theme.on-surface;
+                            font-size: 13px;
+                            single-line: false;
+                            wrap: word-wrap;
+                            enabled: !root.busy;
+                            key-pressed(event) => {
+                                if (event.text == Key.Return && !event.modifiers.shift) {
+                                    root.submit();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            // Keep the cursor in view once the box scrolls.
+                            cursor-position-changed(pos) => {
+                                if (pos.y + flick.content-y < 0px) {
+                                    flick.content-y = -pos.y;
+                                } else if (pos.y + flick.content-y + 18px > flick.height) {
+                                    flick.content-y = flick.height - pos.y - 18px;
+                                }
+                            }
+                        }
+                    }
+                    if input.text == "": Text {
+                        width: parent.width;
+                        text: root.busy ? "Claude está trabajando…" : root.placeholder;
+                        color: Theme.outline;
+                        font-size: 13px;
+                        overflow: elide;
                     }
                 }
             }
+            VerticalLayout {
+                alignment: end;
+                if root.busy: IconButton {
+                    icon: Icons.stop;
+                    label: "Interrumpir";
+                    danger: true;
+                    clicked => { root.stop(); }
+                }
+                if !root.busy: IconButton {
+                    icon: Icons.send;
+                    label: "Enviar";
+                    clicked => { root.submit(); }
+                }
+            }
+        }
+    }
+
+    // How Claude works, as plain text under the box on its right.
+    HorizontalLayout {
+        alignment: end;
+        spacing: 2px;
+        padding-right: 4px;
+        PickerPill {
+            title: "Modelo";
+            icon: Icons.sparkle;
+            value-label: root.model-label();
+            open: root.open-picker == "model";
+            clicked => { root.toggle("model"); }
+        }
+        PickerPill {
+            title: "Esfuerzo";
+            icon: Icons.bolt;
+            value-label: root.effort-label();
+            muted: true;
+            open: root.open-picker == "effort";
+            clicked => { root.toggle("effort"); }
+        }
+        Rectangle { width: 8px; }
+        PickerPill {
+            title: "Modo";
+            icon: Icons.shield;
+            value-label: root.mode-label();
+            open: root.open-picker == "mode";
+            clicked => { root.toggle("mode"); }
         }
     }
 }
@@ -1099,6 +1752,58 @@ component HookBanner inherits Rectangle {
     }
 }
 
+// Top of the timeline when the previous run ended without closing.
+component CrashBanner inherits Rectangle {
+    // What broke and where, or that nothing was recorded.
+    in property <string> detail;
+    callback open-log();
+    callback dismiss();
+
+    background: Theme.error.transparentize(0.9);
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.error.transparentize(0.6);
+
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Icon { commands: Icons.error; width: 20px; height: 20px; fill: Theme.error; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Text {
+                text: "Flowba se cerró inesperadamente la última vez";
+                color: Theme.on-surface;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.detail;
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            PrimaryButton {
+                text: "Ver registro";
+                clicked => { root.open-log(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            GhostButton {
+                text: "Cerrar aviso";
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}
+
 component ConnectionFooter inherits Rectangle {
     in property <string> state;
     in property <string> version;
@@ -1427,6 +2132,7 @@ component SettingsView inherits VerticalLayout {
     callback check-now();
     callback install-update();
     callback open-data-folder();
+    callback open-error-log();
 
     padding: 24px;
     spacing: 16px;
@@ -1527,7 +2233,7 @@ component SettingsView inherits VerticalLayout {
                             font-weight: 500;
                         }
                         Hint {
-                            text: "Tras cada turno terminado, Flowba le pide a Claude Code (modelo pequeño, con tu sesión y tu cuota) un nombre de 3 a 6 palabras y lo renueva cada 10 mensajes. Envía a Anthropic fragmentos de la conversación, igual que tus sesiones normales. Un nombre que escribas tú nunca se cambia. Desactivado, se usa el título de Claude Code o tu primer mensaje.";
+                            text: "Tras el primer turno, Flowba le pide a Claude Code (modelo pequeño, con tu sesión y tu cuota) un nombre corto de la tarea, como \"Arreglar timeout del login\"; lo revisa en el tercer mensaje y luego cada 10. Envía a Anthropic fragmentos de la conversación, igual que tus sesiones normales. Un nombre que escribas tú nunca se cambia. Desactivado, se usa el título de Claude Code o tu primer mensaje.";
                         }
                     }
                 }
@@ -1592,9 +2298,14 @@ component SettingsView inherits VerticalLayout {
                 DetailBox { label: ""; value: root.data-path; tone: Theme.on-surface-variant; }
                 HorizontalLayout {
                     alignment: start;
+                    spacing: 8px;
                     GhostButton {
                         text: "Abrir carpeta";
                         clicked => { root.open-data-folder(); }
+                    }
+                    GhostButton {
+                        text: "Ver registro de errores";
+                        clicked => { root.open-error-log(); }
                     }
                 }
             }
@@ -1797,7 +2508,30 @@ export component AppWindow inherits Window {
     default-font-family: "Segoe UI";
     default-font-size: 13px;
 
+    // The cards of the selected folder (every folder when none is selected).
     in property <[SidebarRow]> sidebar;
+    // Some card shows a plan: the grid makes room for it.
+    in property <bool> cards-with-plan;
+    in property <[FolderRow]> folders;
+    // "" shows every folder's sessions.
+    in-out property <string> selected-folder;
+    in property <string> folder-title;
+    // Where the box over the cards starts a session: the folder shown, or
+    // under "Todas" the one used last ("" when there is none).
+    in property <string> compose-folder;
+    in property <string> compose-folder-title;
+    // Claude Code's own model and effort (its settings), for sessions that
+    // don't pick one.
+    in property <string> claude-model-label;
+    in property <string> claude-effort-label;
+    in property <int> folder-branches;
+    // The overview shows "cards" or the global "activity".
+    in-out property <string> overview-tab: "cards";
+    in-out property <bool> inbox-open;
+    // The selected session's folder has uncommitted changes.
+    in property <bool> has-changes;
+    // Removes the branch of every session in a folder that would lose nothing.
+    callback clean-branches(string);
     in property <[TimelineRow]> timeline;
     in property <[AttentionRow]> attention;
     in-out property <string> search;
@@ -1842,8 +2576,27 @@ export component AppWindow inherits Window {
     // A live session with no name yet (before its first message).
     in property <bool> draft;
     in property <bool> live-busy;
+    // One short line; the detail is the whole request.
     in property <string> live-permission;
+    in property <string> live-permission-detail;
+    in-out property <bool> permission-expanded;
     in property <bool> live-can-always;
+    // The sub-agent asking ("" for the main agent) and requests waiting behind.
+    in property <string> live-permission-agent;
+    in property <int> live-queued;
+    in property <[SubagentRow]> subagents;
+    // The selected session's own branch ("" when it works in the project folder).
+    in property <string> detail-branch;
+    // What removing that branch would lose; asks before doing it.
+    in-out property <string> worktree-warning;
+    in property <bool> isolate-sessions: true;
+    callback remove-worktree(bool);
+    callback set-isolate-sessions(bool);
+    in property <string> live-mode;
+    in property <string> live-model;
+    in property <string> live-effort;
+    // kind: "mode" | "model" | "effort"; value in Claude Code's names.
+    callback set-live-option(string, string);
     callback send-message(string);
     callback interrupt-live();
     // "allow" | "always" | "deny"
@@ -1882,6 +2635,9 @@ export component AppWindow inherits Window {
     in property <bool> check-updates: true;
     in property <bool> notify-finished: true;
     in property <string> data-path;
+    // The previous run ended without closing (crash or forced close).
+    in-out property <bool> crashed;
+    in property <string> crash-detail;
 
     callback select-session(string);
     callback search-changed(string);
@@ -1901,18 +2657,18 @@ export component AppWindow inherits Window {
     callback set-check-updates(bool);
     callback set-notify-finished(bool);
     callback open-data-folder();
+    callback open-error-log();
     callback connect-hook();
     callback disconnect-hook();
     callback set-filter(string);
     callback toggle-event(int);
-    callback toggle-group(string);
     callback open-in-terminal();
     callback resolve-attention(int);
 
     HorizontalLayout {
         // ---- Sidebar ----
         Rectangle {
-            width: 300px;
+            width: 260px;
             background: Theme.surface-low;
             VerticalLayout {
                 Rectangle {
@@ -1948,19 +2704,24 @@ export component AppWindow inherits Window {
                     spacing: 2px;
                     vertical-stretch: 1;
                     AllSessionsEntry {
-                        selected: root.selected-session == "";
+                        selected: root.selected-folder == "";
                         total: root.total-sessions;
-                        clicked => { root.select-session(""); }
+                        clicked => {
+                            root.selected-folder = "";
+                            root.select-session("");
+                        }
                     }
                     NewSessionEntry {
+                        isolate: root.isolate-sessions;
                         pick-folder => { root.new-session-pick(); }
                         no-project => { root.new-session-no-project(); }
+                        set-isolate(on) => { root.set-isolate-sessions(on); }
                     }
                     SearchBox {
                         text <=> root.search;
                         edited(text) => { root.search-changed(text); }
                     }
-                    if root.total-sessions > 0 && root.sidebar.length == 0: HorizontalLayout {
+                    if root.total-sessions > 0 && root.folders.length == 0: HorizontalLayout {
                         padding: 8px;
                         Text {
                             text: "Ninguna sesión coincide.";
@@ -1968,41 +2729,23 @@ export component AppWindow inherits Window {
                             font-size: 12px;
                         }
                     }
+                    if root.folders.length > 0: HorizontalLayout {
+                        padding-left: 10px;
+                        padding-top: 10px;
+                        padding-bottom: 4px;
+                        SectionLabel { text: "CARPETAS"; }
+                    }
                     ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {
                             alignment: start;
                             spacing: 2px;
-                            for row in root.sidebar: VerticalLayout {
-                                if row.header: Rectangle {
-                                  height: 30px;
-                                  HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    padding-top: 10px;
-                                    padding-bottom: 2px;
-                                    spacing: 6px;
-                                    Icon { commands: Icons.folder; width: 13px; height: 13px; fill: Theme.outline; }
-                                    Text {
-                                        text: row.title;
-                                        color: Theme.outline;
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                        overflow: elide;
-                                        horizontal-stretch: 1;
-                                    }
-                                    Text { text: row.ago; color: Theme.outline; font-size: 11px; }
-                                    VerticalLayout { alignment: center; Chevron { open: !row.folded; } }
-                                  }
-                                  TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.toggle-group(row.cwd); }
-                                  }
-                                }
-                                if !row.header: SidebarEntry {
-                                    entry: row;
-                                    selected: row.session-id == root.selected-session;
-                                    clicked => { root.select-session(row.session-id); }
+                            for folder in root.folders: FolderEntry {
+                                folder: folder;
+                                selected: folder.cwd == root.selected-folder;
+                                clicked => {
+                                    root.selected-folder = folder.cwd;
+                                    root.select-session("");
                                 }
                             }
                         }
@@ -2042,6 +2785,7 @@ export component AppWindow inherits Window {
             check-now => { root.check-updates-now(); }
             install-update => { root.install-update(); }
             open-data-folder => { root.open-data-folder(); }
+            open-error-log => { root.open-error-log(); }
         }
 
         if root.changes-open: ChangesView {
@@ -2063,6 +2807,12 @@ export component AppWindow inherits Window {
             horizontal-stretch: 1;
             padding: 24px;
             spacing: 16px;
+
+            if root.crashed: CrashBanner {
+                detail: root.crash-detail;
+                open-log => { root.open-error-log(); }
+                dismiss => { root.crashed = false; }
+            }
 
             if !root.update-dismissed && (root.update-state == "available" || root.update-state == "downloading" || (root.update-state == "error" && root.update-version != "")): UpdateBanner {
                 state: root.update-state;
@@ -2106,13 +2856,39 @@ export component AppWindow inherits Window {
                         font-size: 11px;
                         vertical-alignment: center;
                     }
+                    Rectangle {
+                        width: 30px;
+                        height: 30px;
+                        IconButton {
+                            ghost: true;
+                            icon: Icons.bell;
+                            label: "Requiere atención";
+                            clicked => { root.inbox-open = !root.inbox-open; }
+                        }
+                        if root.attention.length > 0: Rectangle {
+                            x: parent.width - 12px;
+                            y: -5px;
+                            width: max(17px, badge.preferred-width + 8px);
+                            height: 17px;
+                            border-radius: 8.5px;
+                            background: Theme.tertiary;
+                            badge := Text {
+                                accessible-role: none;
+                                text: root.attention.length;
+                                color: #2a1700;
+                                font-size: 10px;
+                                font-weight: 700;
+                            }
+                        }
+                    }
                 }
             }
 
-            HorizontalLayout {
+            // ---- Overview: the selected folder's sessions, side by side ----
+            if root.selected-session == "": HorizontalLayout {
                 spacing: 12px;
-                if !root.renaming: Text {
-                    text: root.timeline-title;
+                Text {
+                    text: root.selected-folder == "" ? "Todas las sesiones" : root.folder-title;
                     color: Theme.on-surface;
                     font-size: 18px;
                     font-weight: 600;
@@ -2120,8 +2896,72 @@ export component AppWindow inherits Window {
                     overflow: elide;
                     horizontal-stretch: 0;
                 }
+                VerticalLayout {
+                    alignment: center;
+                    Pill {
+                        label: root.overview-tab == "cards"
+                            ? root.sidebar.length + (root.sidebar.length == 1 ? " sesión" : " sesiones")
+                            : root.timeline.length + " eventos";
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.selected-folder != "": VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        ghost: true;
+                        icon: Icons.plus;
+                        label: "Nueva sesión en esta carpeta";
+                        clicked => { root.new-session(root.selected-folder); }
+                    }
+                }
+                if root.selected-folder != "" && root.folder-branches > 0: VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        ghost: true;
+                        icon: Icons.broom;
+                        label: "Limpiar ramas sin trabajo pendiente";
+                        clicked => { root.clean-branches(root.selected-folder); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Chip { label: "Sesiones"; active: root.overview-tab == "cards"; clicked => { root.overview-tab = "cards"; } }
+                    Chip { label: "Actividad"; active: root.overview-tab == "activity"; clicked => { root.overview-tab = "activity"; } }
+                }
+            }
+            if root.selected-session == "" && root.overview-tab == "activity": HorizontalLayout {
+                spacing: 6px;
+                Chip { label: "Todo"; active: root.filter == "all"; clicked => { root.set-filter("all"); } }
+                Chip { label: "Herramientas"; active: root.filter == "tool"; clicked => { root.set-filter("tool"); } }
+                Chip { label: "Permisos"; active: root.filter == "permission"; clicked => { root.set-filter("permission"); } }
+                Chip { label: "Errores"; active: root.filter == "error"; clicked => { root.set-filter("error"); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            // ---- One session: back, its name, its actions as icons ----
+            if root.selected-session != "": HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        ghost: true;
+                        icon: Icons.back;
+                        label: "Volver a las sesiones";
+                        clicked => { root.select-session(""); }
+                    }
+                }
+                if !root.renaming: Text {
+                    text: root.timeline-title;
+                    color: Theme.on-surface;
+                    font-size: 18px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
                 if root.renaming: VerticalLayout {
                     alignment: center;
+                    horizontal-stretch: 1;
                     RenameBox {
                         initial: root.detail-title;
                         accepted(text) => {
@@ -2131,64 +2971,41 @@ export component AppWindow inherits Window {
                         cancelled => { root.renaming = false; }
                     }
                 }
-                VerticalLayout {
+                if root.detail-branch != "": VerticalLayout {
                     alignment: center;
-                    Pill { label: root.timeline.length + " eventos"; }
+                    BranchTag { branch: root.detail-branch; }
                 }
-                Rectangle { horizontal-stretch: 1; }
-                if root.selected-session == "": HorizontalLayout {
-                    spacing: 6px;
-                    Chip { label: "Todo"; active: root.filter == "all"; clicked => { root.set-filter("all"); } }
-                    Chip { label: "Herramientas"; active: root.filter == "tool"; clicked => { root.set-filter("tool"); } }
-                    Chip { label: "Permisos"; active: root.filter == "permission"; clicked => { root.set-filter("permission"); } }
-                    Chip { label: "Errores"; active: root.filter == "error"; clicked => { root.set-filter("error"); } }
-                }
-            }
-            if root.selected-session != "" && !root.draft: HorizontalLayout {
-                spacing: 8px;
-                if root.selected-session != "" && !root.draft && !root.live: VerticalLayout {
+                if !root.draft && !root.live: VerticalLayout {
                     alignment: center;
                     PrimaryButton {
                         text: "▶ Continuar";
                         clicked => { root.continue-session(false); }
                     }
                 }
-                if root.selected-session != "" && !root.draft: VerticalLayout {
+                if !root.draft && root.has-changes: VerticalLayout {
                     alignment: center;
-                    GhostButton {
-                        text: "Cambios";
-                        clicked => { root.open-changes(); }
-                    }
+                    IconButton { ghost: true; icon: Icons.diff; label: "Cambios"; clicked => { root.open-changes(); } }
                 }
-                if root.selected-session != "" && !root.draft: VerticalLayout {
+                if !root.draft: VerticalLayout {
                     alignment: center;
-                    GhostButton {
-                        text: "Terminal";
-                        clicked => { root.open-in-terminal(); }
-                    }
+                    IconButton { ghost: true; icon: Icons.terminal; label: "Terminal"; clicked => { root.open-in-terminal(); } }
                 }
-                if root.selected-session != "" && !root.draft: VerticalLayout {
+                if !root.draft: VerticalLayout {
                     alignment: center;
-                    GhostButton {
-                        text: "Nueva aquí";
-                        clicked => { root.new-session(root.detail-cwd); }
-                    }
+                    IconButton { ghost: true; icon: Icons.plus; label: "Nueva aquí"; clicked => { root.new-session(root.detail-cwd); } }
                 }
-                if root.selected-session != "" && !root.renaming && !root.draft: VerticalLayout {
+                if !root.draft && !root.renaming: VerticalLayout {
                     alignment: center;
-                    GhostButton {
-                        text: "Renombrar";
-                        clicked => { root.renaming = true; }
-                    }
+                    IconButton { ghost: true; icon: Icons.edit; label: "Renombrar"; clicked => { root.renaming = true; } }
                 }
-                if root.selected-session != "" && !root.draft: VerticalLayout {
+                if root.detail-branch != "": VerticalLayout {
                     alignment: center;
-                    GhostButton {
-                        text: "Eliminar";
-                        clicked => { root.delete-session(false); }
-                    }
+                    IconButton { ghost: true; danger: true; icon: Icons.branch; label: "Eliminar rama"; clicked => { root.remove-worktree(false); } }
                 }
-                Rectangle { horizontal-stretch: 1; }
+                if !root.draft: VerticalLayout {
+                    alignment: center;
+                    IconButton { ghost: true; danger: true; icon: Icons.trash; label: "Eliminar"; clicked => { root.delete-session(false); } }
+                }
             }
 
             if root.continue-warning != "": Rectangle {
@@ -2253,6 +3070,40 @@ export component AppWindow inherits Window {
                             text: "Eliminar";
                             danger: true;
                             clicked => { root.delete-session(true); }
+                        }
+                    }
+                }
+            }
+
+            if root.worktree-warning != "": Rectangle {
+                background: Theme.error.transparentize(0.9);
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.error.transparentize(0.6);
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    Text {
+                        text: root.worktree-warning;
+                        color: Theme.on-surface;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        GhostButton {
+                            text: "Cancelar";
+                            clicked => { root.worktree-warning = ""; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        PrimaryButton {
+                            text: "Eliminar rama igual";
+                            danger: true;
+                            clicked => { root.remove-worktree(true); }
                         }
                     }
                 }
@@ -2398,7 +3249,25 @@ export component AppWindow inherits Window {
               }
             }
 
-            if root.total-sessions > 0 && root.timeline.length == 0 && (root.selected-session == "" || root.show-activity): Text {
+            if root.selected-session == "" && root.overview-tab == "cards": grid := ScrollView {
+                vertical-stretch: 1;
+                property <length> gap: 12px;
+                property <int> columns: max(1, floor((self.visible-width + gap) / (280px + gap)));
+                property <length> tile-width: (self.visible-width - (columns - 1) * gap) / columns;
+                property <length> tile-height: root.cards-with-plan ? 236px : 170px;
+                content-height: ceil(root.sidebar.length / columns) * (tile-height + gap);
+                for card[i] in root.sidebar: SessionTile {
+                    x: Math.mod(i, grid.columns) * (grid.tile-width + grid.gap);
+                    y: floor(i / grid.columns) * (grid.tile-height + grid.gap);
+                    width: grid.tile-width;
+                    height: grid.tile-height;
+                    entry: card;
+                    show-project: root.selected-folder == "";
+                    clicked => { root.select-session(card.session-id); }
+                }
+            }
+
+            if root.total-sessions > 0 && root.timeline.length == 0 && ((root.selected-session == "" && root.overview-tab == "activity") || (root.selected-session != "" && root.show-activity)): Text {
                 text: "No hay eventos para este filtro.";
                 color: Theme.outline;
             }
@@ -2414,7 +3283,7 @@ export component AppWindow inherits Window {
 
             if root.selected-session != "" && !root.show-activity: Rectangle { vertical-stretch: 1; }
 
-            if root.selected-session == "" || root.show-activity: ListView {
+            if (root.selected-session == "" && root.overview-tab == "activity") || (root.selected-session != "" && root.show-activity): ListView {
                 vertical-stretch: 1;
                 for ev[i] in root.timeline: HorizontalLayout {
                     spacing: 10px;
@@ -2456,7 +3325,20 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ---- Pinned to the bottom: what Claude asks, and where you answer ----
+            // ---- Pinned to the bottom: sub-agents, what Claude asks, where you answer ----
+            if root.live && root.subagents.length > 0: VerticalLayout {
+                spacing: 6px;
+                SectionLabel { text: "SUBAGENTES (" + root.subagents.length + ")"; }
+                Flickable {
+                    height: 96px;
+                    content-width: root.subagents.length * 268px - 8px;
+                    for agent[i] in root.subagents: SubagentCard {
+                        x: i * 268px;
+                        y: 0px;
+                        agent: agent;
+                    }
+                }
+            }
             if root.live && root.live-permission != "": Rectangle {
                 background: Theme.tertiary.transparentize(0.88);
                 border-radius: 10px;
@@ -2473,11 +3355,27 @@ export component AppWindow inherits Window {
                         }
                         Text {
                             horizontal-stretch: 1;
-                            text: "Claude quiere: " + root.live-permission;
+                            text: (root.live-permission-agent != ""
+                                    ? "Subagente «" + root.live-permission-agent + "» quiere: "
+                                    : "Claude quiere: ")
+                                + root.live-permission
+                                + (root.live-queued > 0 ? "  (+" + root.live-queued + " en cola)" : "");
+                            overflow: elide;
                             color: Theme.on-surface;
                             font-size: 13px;
-                            wrap: word-wrap;
                             vertical-alignment: center;
+                        }
+                        if root.live-permission-detail != "" && root.live-permission-detail != root.live-permission: VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: root.permission-expanded ? "Ocultar" : "Detalle";
+                                color: detail-touch.has-hover ? Theme.on-surface : Theme.on-surface-variant;
+                                font-size: 12px;
+                                detail-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.permission-expanded = !root.permission-expanded; }
+                                }
+                            }
                         }
                         VerticalLayout {
                             alignment: center;
@@ -2485,11 +3383,27 @@ export component AppWindow inherits Window {
                         }
                         if root.live-can-always: VerticalLayout {
                             alignment: center;
-                            GhostButton { text: "Siempre en esta sesión"; clicked => { root.answer-permission("always"); } }
+                            GhostButton { text: "Siempre"; accessible-label: "Siempre en esta sesión"; clicked => { root.answer-permission("always"); } }
                         }
                         VerticalLayout {
                             alignment: center;
                             GhostButton { text: "Negar"; clicked => { root.answer-permission("deny"); } }
+                        }
+                    }
+                    if root.permission-expanded && root.live-permission-detail != "": Rectangle {
+                        background: Theme.container-lowest;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.outline-variant;
+                        VerticalLayout {
+                            padding: 8px;
+                            Text {
+                                text: root.live-permission-detail;
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.mono;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
                         }
                     }
                     // The change it asks to make, before you say yes.
@@ -2516,96 +3430,109 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.live: Composer {
-                busy: root.live-busy;
+            // In a session: writes to it (reopening it if needed). Over a
+            // folder's cards: starts a new session there with the message.
+            if root.live || root.selected-session != "" || root.compose-folder != "": Composer {
+                busy: root.live && root.live-busy;
+                default-model-label: root.claude-model-label;
+                default-effort-label: root.claude-effort-label;
+                placeholder: root.selected-session != ""
+                    ? (root.live ? "Escríbele a Claude (Shift+Enter: nueva línea)" : "Escríbele para continuar esta sesión")
+                    : root.selected-folder != ""
+                        ? "Escribe para empezar una sesión nueva en " + root.compose-folder-title
+                        : "Escribe para empezar una sesión nueva en " + root.compose-folder-title + " (la última usada)";
+                mode: root.live-mode;
+                model: root.live-model;
+                effort: root.live-effort;
+                set-option(kind, value) => { root.set-live-option(kind, value); }
                 send(text) => { root.send-message(text); }
                 stop => { root.interrupt-live(); }
             }
         }
-        if !root.changes-open: Rectangle { width: 1px; background: Theme.outline-variant; }
+    }
 
-        // ---- Right: attention inbox (hidden in Cambios, which wants the room) ----
-        if !root.changes-open: Rectangle {
-            width: 320px;
-            background: Theme.surface;
-            VerticalLayout {
-                padding: 24px;
-                spacing: 16px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    VerticalLayout {
-                        alignment: center;
-                        Icon { commands: Icons.inbox; width: 18px; height: 18px; fill: Theme.tertiary; }
-                    }
-                    Text {
-                        text: "Requiere atención";
-                        color: Theme.on-surface;
-                        font-size: 15px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Pill {
-                            label: root.attention.length;
-                            tone: root.attention.length > 0 ? Theme.tertiary : Theme.outline;
-                            tinted: root.attention.length > 0;
-                        }
+    // ---- The inbox, over everything, from the bell ----
+    if root.inbox-open: TouchArea {
+        clicked => { root.inbox-open = false; }
+    }
+    if root.inbox-open: Rectangle {
+        x: root.width - self.width - 16px;
+        y: 64px;
+        width: 340px;
+        height: min(root.height - 80px, 520px);
+        background: Theme.surface;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.outline-variant;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #000a;
+        TouchArea { }
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon { commands: Icons.bell; width: 18px; height: 18px; fill: Theme.tertiary; }
+                }
+                Text {
+                    text: "Requiere atención";
+                    color: Theme.on-surface;
+                    font-size: 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Pill {
+                        label: root.attention.length;
+                        tone: root.attention.length > 0 ? Theme.tertiary : Theme.outline;
+                        tinted: root.attention.length > 0;
                     }
                 }
-                ScrollView {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                        alignment: start;
-                        spacing: 12px;
-                        for item in root.attention: AttentionCard {
-                            item: item;
-                            selected: item.session-id == root.selected-session;
-                            resolve => {
-                                if item.kind == "terminó" {
-                                    root.mark-seen(item.session-id);
-                                } else {
-                                    root.resolve-attention(item.id);
-                                }
-                            }
-                            open => { root.select-session(item.session-id); }
-                        }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        ghost: true;
+                        icon: Icons.close;
+                        label: "Cerrar avisos";
+                        clicked => { root.inbox-open = false; }
                     }
                 }
-                Rectangle { height: 1px; background: Theme.outline-variant; }
-                Rectangle {
-                    background: Theme.surface-low;
-                    border-radius: 10px;
-                    border-width: 1px;
-                    border-color: Theme.outline-variant;
-                    HorizontalLayout {
-                        padding: 12px;
-                        spacing: 10px;
-                        VerticalLayout {
-                            alignment: center;
-                            Icon {
-                                commands: Icons.check-circle;
-                                width: 18px;
-                                height: 18px;
-                                fill: root.attention.length == 0 ? Theme.primary : Theme.outline;
-                                animate fill { duration: Theme.medium; }
+            }
+            if root.attention.length == 0: HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon { commands: Icons.check-circle; width: 18px; height: 18px; fill: Theme.primary; }
+                }
+                Text {
+                    text: "Nada pendiente";
+                    color: Theme.on-surface-variant;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 12px;
+                    for item in root.attention: AttentionCard {
+                        item: item;
+                        selected: item.session-id == root.selected-session;
+                        resolve => {
+                            if item.kind == "terminó" {
+                                root.mark-seen(item.session-id);
+                            } else {
+                                root.resolve-attention(item.id);
                             }
                         }
-                        VerticalLayout {
-                            spacing: 2px;
-                            Text {
-                                text: root.attention.length == 0 ? "Nada pendiente" : root.attention.length + " pendiente(s)";
-                                color: Theme.on-surface-variant;
-                                font-size: 12px;
-                                font-weight: 500;
-                            }
-                            Text {
-                                text: "Se mantienen hasta que los atiendas.";
-                                color: Theme.outline;
-                                font-size: 12px;
-                                overflow: elide;
-                            }
+                        open => {
+                            root.inbox-open = false;
+                            root.select-session(item.session-id);
                         }
                     }
                 }

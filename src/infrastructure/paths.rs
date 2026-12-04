@@ -16,6 +16,13 @@ pub fn data_dir(env: impl Fn(&str) -> Option<String>) -> PathBuf {
     platform_data_dir(&env).unwrap_or_else(|| PathBuf::from(".flowba"))
 }
 
+/// Log files (`flowba.log`, `claude.log`) and the crash marker.
+pub fn logs_dir(env: impl Fn(&str) -> Option<String>) -> PathBuf {
+    data_dir(env).join(LOGS_FOLDER)
+}
+
+pub const LOGS_FOLDER: &str = "logs";
+
 /// SQLite database path. `FLOWBA_DB` overrides the default inside [`data_dir`].
 pub fn db_path(env: impl Fn(&str) -> Option<String>) -> PathBuf {
     match non_empty(&env, "FLOWBA_DB") {
@@ -51,11 +58,28 @@ fn home_dir(env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// `%USERPROFILE%\.flowba`, like Claude Code's `~/.claude`. Not under
+/// `AppData`: Windows redirects what packaged apps (Claude Desktop is one)
+/// and every process they start write there to a private copy, so the hook
+/// of a session run by Claude Desktop would fill a database Flowba never
+/// reads. See [`legacy_data_dir`] for where earlier versions kept it.
 #[cfg(windows)]
 fn platform_data_dir(env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    non_empty(env, "LOCALAPPDATA")
+    home_dir(env).map(|h| h.join(".flowba"))
+}
+
+/// Where Flowba kept its data before it moved out of `AppData` (Windows
+/// only), unless an override points elsewhere: data there is moved once.
+pub fn legacy_data_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    if !cfg!(windows)
+        || non_empty(&env, "FLOWBA_DATA_DIR").is_some()
+        || non_empty(&env, "FLOWBA_DB").is_some()
+    {
+        return None;
+    }
+    non_empty(&env, "LOCALAPPDATA")
         .map(|d| PathBuf::from(d).join("Flowba"))
-        .or_else(|| home_dir(env).map(|h| h.join("AppData").join("Local").join("Flowba")))
+        .or_else(|| home_dir(&env).map(|h| h.join("AppData").join("Local").join("Flowba")))
 }
 
 #[cfg(target_os = "macos")]

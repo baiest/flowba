@@ -9,7 +9,8 @@ use flowba::application::forget::forget_session;
 use flowba::application::normalize::normalize;
 use flowba::application::ports::{AppendOutcome, AttentionStore, EventStore, SessionStore};
 use flowba::domain::{
-    AttentionKind, EventId, NewAttention, NewEvent, Session, SessionId, SessionStatus, TitleSource,
+    AttentionKind, EventId, NewAttention, NewEvent, Session, SessionId, SessionOptions,
+    SessionStatus, TitleSource, Worktree,
 };
 use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
@@ -162,10 +163,64 @@ fn session_store_contract(store: Arc<dyn SessionStore>) {
     assert_eq!(ids, ["s2", "s1", "s3"]);
 
     // delete
+    store
+        .save_options(&sid("s1"), &SessionOptions::default())
+        .unwrap();
     assert!(store.delete(&sid("s1")).unwrap());
     assert!(!store.delete(&sid("s1")).unwrap(), "already gone");
     assert!(store.get(&sid("s1")).unwrap().is_none());
+    assert!(
+        store.options(&sid("s1")).unwrap().is_none(),
+        "options go too"
+    );
     assert_eq!(store.list().unwrap().len(), 2);
+}
+
+fn session_worktree_contract(store: Arc<dyn SessionStore>) {
+    let w = |n: &str| Worktree {
+        repo_root: "C:/dev/app".into(),
+        path: format!("C:/wt/app-1234/{n}"),
+        branch: format!("flowba/{n}"),
+        base: "main".into(),
+    };
+    assert!(store.worktree(&sid("a")).unwrap().is_none());
+    store.save_worktree(&sid("b"), &w("b")).unwrap();
+    store.save_worktree(&sid("a"), &w("a")).unwrap();
+    assert_eq!(store.worktree(&sid("a")).unwrap(), Some(w("a")));
+    assert_eq!(
+        store.worktrees().unwrap(),
+        vec![(sid("a"), w("a")), (sid("b"), w("b"))]
+    );
+    assert!(store.delete_worktree(&sid("a")).unwrap());
+    assert!(!store.delete_worktree(&sid("a")).unwrap(), "already gone");
+    assert_eq!(store.worktrees().unwrap().len(), 1);
+
+    // Forgetting the session forgets its worktree record too.
+    store.save(&session("b", T0, SessionStatus::Done)).unwrap();
+    store.delete(&sid("b")).unwrap();
+    assert!(store.worktree(&sid("b")).unwrap().is_none());
+}
+
+fn session_options_contract(store: Arc<dyn SessionStore>) {
+    // Flowba may run a session before the hook has recorded it.
+    assert!(store.options(&sid("new")).unwrap().is_none());
+    let first = SessionOptions {
+        model: "opus".into(),
+        effort: "high".into(),
+        mode: "plan".into(),
+    };
+    store.save_options(&sid("new"), &first).unwrap();
+    assert_eq!(store.options(&sid("new")).unwrap(), Some(first));
+
+    // upsert
+    let second = SessionOptions {
+        model: String::new(),
+        effort: "low".into(),
+        mode: "auto".into(),
+    };
+    store.save_options(&sid("new"), &second).unwrap();
+    assert_eq!(store.options(&sid("new")).unwrap(), Some(second));
+    assert!(store.options(&sid("other")).unwrap().is_none());
 }
 
 fn session_title_contract(store: Arc<dyn SessionStore>) {
@@ -365,6 +420,26 @@ fn memory_event_store() {
 #[test]
 fn memory_session_store() {
     session_store_contract(Arc::new(InMemorySessionStore::default()));
+}
+
+#[test]
+fn memory_session_options() {
+    session_options_contract(Arc::new(InMemorySessionStore::default()));
+}
+
+#[test]
+fn memory_session_worktrees() {
+    session_worktree_contract(Arc::new(InMemorySessionStore::default()));
+}
+
+#[test]
+fn sqlite_session_worktrees() {
+    session_worktree_contract(Arc::new(SqliteStore::open_in_memory().unwrap()));
+}
+
+#[test]
+fn sqlite_session_options() {
+    session_options_contract(Arc::new(SqliteStore::open_in_memory().unwrap()));
 }
 
 #[test]

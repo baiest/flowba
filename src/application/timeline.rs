@@ -12,8 +12,11 @@
 //! * Tools that only state intent (TodoWrite, ExitPlanMode) are `Intention`
 //!   entries with `Origin::Declared`. No progress percentages are invented.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use serde_json::Value;
+
+use super::plan::{Plan, is_plan_tool};
 use crate::domain::{Event, EventKind, Millis, Origin, SessionId};
 
 const TITLE_MAX_CHARS: usize = 48;
@@ -111,6 +114,11 @@ pub struct Timeline {
     last_of_session: HashMap<SessionId, usize>,
     waiting: HashMap<SessionId, Vec<usize>>,
     titles: HashMap<SessionId, String>,
+    /// Each session's step list (see [`super::plan`]).
+    plans: HashMap<SessionId, Plan>,
+    /// Plan tool calls already applied, by session: the hook and the
+    /// stream of a session Flowba runs both report them.
+    plan_calls: HashMap<SessionId, HashSet<String>>,
 }
 
 impl Timeline {
@@ -121,6 +129,11 @@ impl Timeline {
 
     pub fn newest_first(&self) -> impl Iterator<Item = &TimelineEntry> {
         self.entries.iter().rev()
+    }
+
+    /// The session's step list, if Claude keeps one.
+    pub fn plan(&self, id: &SessionId) -> Option<&Plan> {
+        self.plans.get(id).filter(|p| !p.steps.is_empty())
     }
 
     /// Short title for a session: the start of its first prompt.
@@ -143,6 +156,8 @@ impl Timeline {
             })
             .collect();
         let had_title = self.titles.remove(session).is_some();
+        self.plans.remove(session);
+        self.plan_calls.remove(session);
         if next == self.entries.len() && !had_title {
             return false;
         }
@@ -176,8 +191,9 @@ impl Timeline {
     /// Applies one event; returns whether anything visible changed.
     pub fn apply(&mut self, event: &Event) -> bool {
         let d = &event.data;
+        let plan_changed = self.track_plan(event);
         let at = d.occurred_at;
-        match &d.kind {
+        let changed = match &d.kind {
             EventKind::PermissionRequested => {
                 let idx = self.push(event, EntryKind::Permission, EntryStatus::Waiting);
                 self.waiting
@@ -234,7 +250,71 @@ impl Timeline {
                 }
                 true
             }
+        };
+        changed || plan_changed
+    }
+
+    /// A finished call of a step-list tool updates the session's plan.
+    fn track_plan(&mut self, event: &Event) -> bool {
+        let d = &event.data;
+        // A new request after a finished plan starts from a clean slate.
+        if d.kind == EventKind::PromptSubmitted {
+            return self.new_request(&d.session_id);
         }
+        if d.kind != EventKind::ToolFinished {
+            return false;
+        }
+        let Some(tool) = d.tool_name.as_deref().filter(|t| is_plan_tool(t)) else {
+            return false;
+        };
+        let Ok(raw) = serde_json::from_str::<Value>(&d.raw_json) else {
+            return false;
+        };
+        let input = raw.get("tool_input").cloned().unwrap_or(Value::Null);
+        self.apply_plan_call(
+            &d.session_id,
+            d.tool_use_id.as_deref(),
+            tool,
+            &input,
+            raw.get("tool_response"),
+        )
+    }
+
+    /// The session got a new request: a finished plan is cleared, so the
+    /// next one starts from a clean slate. Returns whether it was.
+    pub fn new_request(&mut self, session: &SessionId) -> bool {
+        let finished = self
+            .plans
+            .get(session)
+            .is_some_and(|p| p.done() == p.steps.len());
+        finished && self.plans.remove(session).is_some()
+    }
+
+    /// Applies one finished call of a step-list tool, however it was
+    /// reported (hook or the stream of a session Flowba runs). `call` is the
+    /// tool call id: a call already applied is skipped. Returns whether the
+    /// plan changed.
+    pub fn apply_plan_call(
+        &mut self,
+        session: &SessionId,
+        call: Option<&str>,
+        tool: &str,
+        input: &Value,
+        response: Option<&Value>,
+    ) -> bool {
+        if let Some(call) = call
+            && !self
+                .plan_calls
+                .entry(session.clone())
+                .or_default()
+                .insert(call.to_string())
+        {
+            return false;
+        }
+        self.plans
+            .entry(session.clone())
+            .or_default()
+            .apply(tool, input, response)
     }
 
     fn push(&mut self, event: &Event, kind: EntryKind, status: EntryStatus) -> usize {

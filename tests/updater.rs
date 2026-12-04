@@ -48,6 +48,50 @@ fn github_release_list_is_parsed() {
 }
 
 #[test]
+fn new_sessions_reuse_the_last_options_picked() {
+    use flowba::domain::SessionOptions;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preferences.json");
+
+    assert_eq!(
+        Preferences::load(&path).session_defaults(),
+        SessionOptions::default()
+    );
+
+    let picked = SessionOptions {
+        model: "sonnet".into(),
+        effort: "max".into(),
+        mode: "acceptEdits".into(),
+    };
+    let mut prefs = Preferences::load(&path);
+    prefs.set_session_defaults(&picked);
+    prefs.save().unwrap();
+    assert_eq!(Preferences::load(&path).session_defaults(), picked);
+
+    // A value from another version falls back to the default.
+    std::fs::write(
+        &path,
+        r#"{"session_defaults": {"model": "gpt", "effort": "high", "mode": "yolo"}}"#,
+    )
+    .unwrap();
+    let odd = Preferences::load(&path).session_defaults();
+    assert_eq!(odd.model, "");
+    assert_eq!(odd.effort, "high");
+    assert_eq!(odd.mode, "default");
+}
+
+#[test]
+fn sessions_get_their_own_branch_unless_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preferences.json");
+    assert!(Preferences::load(&path).isolate_sessions());
+    let mut prefs = Preferences::load(&path);
+    prefs.set_isolate_sessions(false);
+    prefs.save().unwrap();
+    assert!(!Preferences::load(&path).isolate_sessions());
+}
+
+#[test]
 fn preferences_default_on_and_keep_unknown_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("nested").join("preferences.json");
@@ -145,12 +189,12 @@ fn turn_notifications_default_on_after_30_seconds_and_can_be_turned_off() {
 }
 
 #[test]
-fn generated_titles_are_off_until_turned_on() {
+fn generated_titles_are_on_until_turned_off() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("preferences.json");
     let mut prefs = Preferences::load(&path);
-    assert!(!prefs.generate_titles());
-    prefs.set_generate_titles(true);
+    assert!(prefs.generate_titles(), "on by default");
+    prefs.set_generate_titles(false);
     prefs.save().unwrap();
-    assert!(Preferences::load(&path).generate_titles());
+    assert!(!Preferences::load(&path).generate_titles());
 }

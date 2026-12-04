@@ -28,7 +28,7 @@ what each agent is doing, in which project, and what it needs from you.
   Flowba's only internet connection, sends nothing about you, and can be
   turned off in *Configuración* (settings).
 
-> Status: **beta** (`0.0.1-beta.4`). Windows 10/11 and macOS 11+.
+> Status: **beta** (`0.0.1-beta.5`). Windows 10/11 and macOS 11+.
 > The interface is in Spanish for now.
 
 ## Install

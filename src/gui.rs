@@ -6,20 +6,28 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use flowba::application::overview::{Need, SessionCard, display_title, short_id};
-use flowba::application::ports::HostError;
+use flowba::application::plan::Step;
+use flowba::application::ports::{HostError, WorktreeError};
 use flowba::application::timeline::{EntryKind, EntryStatus, Timeline, TimelineEntry};
 use flowba::application::update::UpdateError;
 use flowba::application::view::{SyncPlan, clock_hms, sync_plan};
-use flowba::domain::{AttentionItem, AttentionKind, Session, SessionId, SessionStatus};
+use flowba::domain::{
+    AttentionItem, AttentionKind, Session, SessionId, SessionStatus, Worktree, WorktreeStatus,
+};
 use flowba::infrastructure::claude_settings::SettingsError;
+use flowba::infrastructure::data_move::DataMove;
 use flowba::infrastructure::desktop::DesktopError;
+use flowba::infrastructure::error_log::PreviousRun;
 use flowba::infrastructure::hook_setup::HookError;
 use flowba::infrastructure::terminal::{ClaudeLaunch, LaunchError, claude_command_line};
 use flowba::infrastructure::updater::StartUpdateError;
 use slint::{Model, VecModel};
 
-use crate::{AttentionRow, ChangeFile, DiffRow, SidebarRow, TimelineRow};
+use crate::{
+    AttentionRow, ChangeFile, DiffRow, FolderRow, PlanStep, SidebarRow, SubagentRow, TimelineRow,
+};
 use flowba::application::changes::{ChangeKind, ChangesError, FileChange, LineKind};
+use flowba::application::live::{Subagent, SubagentStatus};
 
 pub const GLOBAL_TITLE: &str = "Timeline global";
 
@@ -139,45 +147,103 @@ pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
             headline: c.headline.as_str().into(),
             ago: c.ago.as_str().into(),
             status: c.status.as_str().into(),
-            header: false,
-            folded: false,
             need: c.need.as_ui().into(),
             activity: c.activity.as_ui().into(),
             label: c.activity.label_es().into(),
             session_id: c.id.as_str().into(),
             pending: i32::try_from(c.pending).unwrap_or(i32::MAX),
             cwd: c.cwd.as_str().into(),
+            branch: c.branch.clone().unwrap_or_default().into(),
+            doing: es_doing(c).into(),
+            doing_for: c.doing_for.map(es_elapsed).unwrap_or_default().into(),
+            asked: c.asked.clone().unwrap_or_default().into(),
+            step1: plan_step(c.steps.first()),
+            step2: plan_step(c.steps.get(1)),
+            step3: plan_step(c.steps.get(2)),
+            step4: plan_step(c.steps.get(3)),
+            plan_done: i32::try_from(c.plan_done).unwrap_or(i32::MAX),
+            plan_total: i32::try_from(c.plan_total).unwrap_or(i32::MAX),
         })
         .collect()
 }
 
-/// The sidebar list grouped by folder, like a file tree: a heading, then that
-/// folder's sessions. Groups keep the order of their most urgent session.
-pub fn grouped_rows(cards: &[SessionCard], folded: &HashSet<String>) -> Vec<SidebarRow> {
-    let mut order: Vec<&str> = Vec::new();
-    for c in cards {
-        if !order.contains(&c.cwd.as_str()) {
-            order.push(c.cwd.as_str());
-        }
+/// The activity and what it acts on: "Ejecutando cargo test".
+pub fn es_doing(card: &SessionCard) -> String {
+    let label = card.activity.label_es();
+    match &card.doing_object {
+        Some(object) => format!("{label} {object}"),
+        None => label.to_string(),
     }
-    let mut out = Vec::new();
-    for cwd in order {
-        let group: Vec<SessionCard> = cards.iter().filter(|c| c.cwd == cwd).cloned().collect();
-        let rows = card_rows(&group);
-        let is_folded = folded.contains(cwd);
-        out.push(SidebarRow {
-            header: true,
-            folded: is_folded,
-            cwd: cwd.into(),
-            title: group[0].project.as_str().into(),
-            ago: group.len().to_string().into(),
-            ..Default::default()
-        });
-        if !is_folded {
-            out.extend(rows);
+}
+
+/// "45 s", "8 min", "1 h 5 min".
+pub fn es_elapsed(ms: i64) -> String {
+    let secs = ms.max(0) / 1000;
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min", secs / 60),
+        _ => match (secs / 3600, secs % 3600 / 60) {
+            (h, 0) => format!("{h} h"),
+            (h, m) => format!("{h} h {m} min"),
+        },
+    }
+}
+
+fn plan_step(step: Option<&Step>) -> PlanStep {
+    step.map(|s| PlanStep {
+        text: s.text.as_str().into(),
+        status: s.status.as_ui().into(),
+    })
+    .unwrap_or_default()
+}
+
+/// The sidebar: one row per folder, in the order of its most urgent session.
+pub fn folder_rows(cards: &[SessionCard]) -> Vec<FolderRow> {
+    let mut out: Vec<FolderRow> = Vec::new();
+    for c in cards {
+        let i = match out.iter().position(|f| f.cwd.as_str() == c.group) {
+            Some(i) => i,
+            None => {
+                out.push(FolderRow {
+                    title: c.project.as_str().into(),
+                    cwd: c.group.as_str().into(),
+                    ..Default::default()
+                });
+                out.len() - 1
+            }
+        };
+        let folder = &mut out[i];
+        folder.count += 1;
+        folder.pending += i32::try_from(c.pending).unwrap_or(i32::MAX);
+        if c.status.as_str() == "active" {
+            folder.active += 1;
+        }
+        if c.branch.is_some() {
+            folder.branches += 1;
         }
     }
     out
+}
+
+/// Where the message box over the cards starts a new session: the folder
+/// being looked at, or under "Todas" the one used last. `(cwd, title)`.
+pub fn compose_folder(cards: &[SessionCard], selected: &str) -> Option<(String, String)> {
+    let card = if selected.is_empty() {
+        cards.iter().max_by_key(|c| c.last_event_at)
+    } else {
+        cards.iter().find(|c| c.group == selected)
+    }?;
+    Some((card.group.clone(), card.project.clone()))
+}
+
+/// The cards of one folder (`""`: every folder), in the overview's order.
+pub fn folder_cards(cards: &[SessionCard], folder: &str) -> Vec<SidebarRow> {
+    let picked: Vec<SessionCard> = cards
+        .iter()
+        .filter(|c| folder.is_empty() || c.group == folder)
+        .cloned()
+        .collect();
+    card_rows(&picked)
 }
 
 /// What "Continuar" resumes, and whether the session still looks open.
@@ -268,6 +334,7 @@ pub fn es_desktop_error(e: &DesktopError) -> String {
     match e {
         DesktopError::NotHttps => "solo se abren direcciones https".into(),
         DesktopError::MissingFolder(dir) => format!("la carpeta no existe: {}", dir.display()),
+        DesktopError::MissingFile(file) => format!("el archivo no existe: {}", file.display()),
         DesktopError::Open(e) => format!("no se pudo abrir: {e}"),
     }
 }
@@ -403,6 +470,109 @@ pub fn diff_rows(file: &FileChange) -> (Vec<DiffRow>, String) {
     (rows, note)
 }
 
+/// A model as Claude Code names it, for people: an alias ("opusplan") or a
+/// full id ("claude-opus-5-5" → "Opus 5.5").
+pub fn model_label(model: &str) -> String {
+    let model = model.trim();
+    let (base, extra) = match model.split_once('[') {
+        Some((base, rest)) => (
+            base,
+            format!(" ({})", rest.trim_end_matches(']').to_uppercase()),
+        ),
+        None => (model, String::new()),
+    };
+    let name = match base {
+        "opusplan" => "Opus Plan".to_string(),
+        "default" | "" => return "Claude Code".to_string(),
+        _ => {
+            let id = base.strip_prefix("claude-").unwrap_or(base);
+            let mut words = Vec::new();
+            let mut version = Vec::new();
+            for part in id.split('-') {
+                if part.chars().all(|c| c.is_ascii_digit()) && part.len() <= 2 {
+                    version.push(part);
+                } else if version.is_empty() {
+                    let mut chars = part.chars();
+                    words.push(
+                        chars
+                            .next()
+                            .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+            if version.is_empty() {
+                words.join(" ")
+            } else {
+                format!("{} {}", words.join(" "), version.join("."))
+            }
+        }
+    };
+    name + &extra
+}
+
+pub fn effort_label(effort: &str) -> String {
+    match effort.trim() {
+        "low" => "Bajo",
+        "medium" => "Medio",
+        "high" => "Alto",
+        "xhigh" => "Muy alto",
+        "max" => "Máx",
+        _ => "Esfuerzo de Claude Code",
+    }
+    .to_string()
+}
+
+/// What a session that picks no model or effort gets: Claude Code's own
+/// settings (`model`, `effortLevel`), as labels.
+pub fn claude_default_labels(settings: Option<&serde_json::Value>) -> (String, String) {
+    let field = |key: &str| {
+        settings
+            .and_then(|s| s.get(key))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    (
+        model_label(&field("model")),
+        effort_label(&field("effortLevel")),
+    )
+}
+
+/// The launch note after moving the data out of AppData, and whether it is
+/// good news. `None` when nothing was moved.
+pub fn es_data_move(moved: &DataMove) -> Option<(String, bool)> {
+    match moved {
+        DataMove::NotNeeded => None,
+        DataMove::Moved { from, to } => Some((
+            format!(
+                "Flowba guarda ahora sus datos en {} (antes en {}, que queda como copia). Así también ve las sesiones que abres desde Claude Desktop.",
+                to.display(),
+                from.display()
+            ),
+            true,
+        )),
+        DataMove::Failed(e) => Some((
+            format!("No se pudieron mover los datos de Flowba fuera de AppData: {e}"),
+            false,
+        )),
+    }
+}
+
+/// The crash notice: what broke and where, or that nothing was recorded.
+pub fn es_crash_detail(previous: &PreviousRun) -> String {
+    match previous {
+        PreviousRun::Clean => String::new(),
+        PreviousRun::Panicked(what) => format!(
+            "Error: {what}. El registro tiene la traza completa; compártelo para poder repararlo."
+        ),
+        PreviousRun::Vanished => "No dejó ningún error registrado: la cerraron desde fuera \
+             (Administrador de tareas, apagado, otro programa) o falló Windows por debajo. \
+             No hay traza que mostrar."
+            .to_string(),
+    }
+}
+
 pub fn es_host_error(e: &HostError) -> String {
     match e {
         HostError::ClaudeNotFound => {
@@ -411,6 +581,85 @@ pub fn es_host_error(e: &HostError) -> String {
         HostError::Spawn(e) => format!("no se pudo iniciar Claude Code: {e}"),
         HostError::Closed => "la sesión ya no está en marcha".into(),
         HostError::Io(e) => format!("no se pudo hablar con Claude Code: {e}"),
+        HostError::InvalidOption(v) => format!("opción no disponible: {v}"),
+    }
+}
+
+/// What "Limpiar ramas" did.
+pub fn cleaned_branches(removed: usize, kept: usize) -> String {
+    let done = match removed {
+        0 => "No había ramas sin trabajo pendiente.".to_string(),
+        1 => "Se eliminó 1 rama sin trabajo pendiente.".to_string(),
+        n => format!("Se eliminaron {n} ramas sin trabajo pendiente."),
+    };
+    match kept {
+        0 => done,
+        1 => format!(
+            "{done} 1 se queda: tiene cambios, commits sin fusionar o la sesión está abierta."
+        ),
+        n => format!(
+            "{done} {n} se quedan: tienen cambios, commits sin fusionar o la sesión está abierta."
+        ),
+    }
+}
+
+pub fn es_worktree_error(e: &WorktreeError) -> String {
+    match e {
+        WorktreeError::GitNotFound => "no se encontró git; instálalo para usar ramas".into(),
+        WorktreeError::NotARepo => "la carpeta no es un repositorio git".into(),
+        WorktreeError::Failed(e) => format!("git falló: {e}"),
+    }
+}
+
+/// What "Eliminar rama" would lose, asked before doing it.
+pub fn worktree_warning(w: &Worktree, status: WorktreeStatus) -> String {
+    format!(
+        "Eliminar la rama {} perderá {}. ¿Seguro?",
+        w.branch,
+        lost_work(status)
+    )
+}
+
+/// Added to the delete-session warning when the session has a branch.
+pub fn delete_branch_note(w: &Worktree, status: WorktreeStatus) -> String {
+    if status.is_clean() {
+        format!(" También se elimina su rama {} y su carpeta.", w.branch)
+    } else {
+        format!(
+            " También se elimina su rama {}, que tiene {}.",
+            w.branch,
+            lost_work(status)
+        )
+    }
+}
+
+fn lost_work(status: WorktreeStatus) -> String {
+    let plural = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    let mut parts = Vec::new();
+    if status.dirty_files > 0 {
+        parts.push(plural(
+            status.dirty_files,
+            "archivo sin commit",
+            "archivos sin commit",
+        ));
+    }
+    if status.unmerged_commits > 0 {
+        parts.push(plural(
+            status.unmerged_commits,
+            "commit sin fusionar",
+            "commits sin fusionar",
+        ));
+    }
+    if parts.is_empty() {
+        "nada".to_string()
+    } else {
+        parts.join(" y ")
     }
 }
 
@@ -553,6 +802,64 @@ pub fn sync_timeline(model: &VecModel<TimelineRow>, rows: Vec<TimelineRow>) {
 }
 
 /// Same length: update rows in place; otherwise replace.
+/// A sub-agent's card: its activity while it runs, the first line of its
+/// report once done, and how much it did.
+pub fn subagent_row(agent: &Subagent) -> SubagentRow {
+    let status = match agent.status {
+        SubagentStatus::Running => "running",
+        SubagentStatus::Done => "done",
+        SubagentStatus::Failed => "failed",
+    };
+    let activity = match agent.status {
+        SubagentStatus::Running => agent.activity.clone(),
+        _ => first_line(&agent.summary),
+    };
+    SubagentRow {
+        description: agent.description.clone().into(),
+        kind: agent.kind.clone().into(),
+        status: status.into(),
+        activity: activity.into(),
+        text: first_line(&agent.last_text).into(),
+        detail: subagent_detail(agent.tool_uses, agent.duration_ms, agent.tokens).into(),
+    }
+}
+
+/// "3 herramientas · 12 s · 38k tokens" (parts that are zero are left out).
+pub fn subagent_detail(tool_uses: u32, duration_ms: u64, tokens: u64) -> String {
+    let mut parts = Vec::new();
+    if tool_uses > 0 {
+        parts.push(if tool_uses == 1 {
+            "1 herramienta".to_string()
+        } else {
+            format!("{tool_uses} herramientas")
+        });
+    }
+    if duration_ms > 0 {
+        let secs = duration_ms / 1000;
+        parts.push(if secs >= 60 {
+            format!("{} min {} s", secs / 60, secs % 60)
+        } else {
+            format!("{secs} s")
+        });
+    }
+    if tokens > 0 {
+        parts.push(if tokens >= 1000 {
+            format!("{}k tokens", tokens / 1000)
+        } else {
+            format!("{tokens} tokens")
+        });
+    }
+    parts.join(" · ")
+}
+
+fn first_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+
 pub fn sync_in_place<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
     if model.row_count() == rows.len() {
         patch(model, &rows, 0);
@@ -604,6 +911,56 @@ mod tests {
     };
 
     const T0: Millis = 1_780_000_000_000;
+
+    #[test]
+    fn the_box_over_the_cards_writes_to_the_folder_shown_or_the_last_used() {
+        use flowba::application::overview::build_cards;
+        let mut cards = build_cards(&sessions(), &sample_timeline(), &[], T0 + 120_000);
+        assert!(cards.len() >= 2);
+        cards[0].group = r"C:\dev\api".into();
+        cards[0].project = "api".into();
+        cards[0].last_event_at = T0;
+        cards[1].group = r"C:\dev\web".into();
+        cards[1].project = "web".into();
+        cards[1].last_event_at = T0 + 10;
+        cards.truncate(2);
+        assert_eq!(
+            compose_folder(&cards, ""),
+            Some((r"C:\dev\web".into(), "web".into()))
+        );
+        assert_eq!(
+            compose_folder(&cards, r"C:\dev\api"),
+            Some((r"C:\dev\api".into(), "api".into()))
+        );
+        assert_eq!(compose_folder(&[], ""), None);
+    }
+
+    #[test]
+    fn models_and_efforts_are_named_never_default() {
+        assert_eq!(model_label("opusplan"), "Opus Plan");
+        assert_eq!(model_label("opus"), "Opus");
+        assert_eq!(model_label("claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(model_label("claude-sonnet-5-5-20261001"), "Sonnet 5.5");
+        assert_eq!(model_label("sonnet[1m]"), "Sonnet (1M)");
+        let settings = serde_json::json!({"model": "opusplan", "effortLevel": "low"});
+        assert_eq!(
+            claude_default_labels(Some(&settings)),
+            ("Opus Plan".to_string(), "Bajo".to_string())
+        );
+        let (model, effort) = claude_default_labels(None);
+        assert!(!model.to_lowercase().contains("predeterminado"));
+        assert!(!effort.to_lowercase().contains("predeterminado"));
+    }
+
+    #[test]
+    fn the_crash_notice_names_the_error_or_says_there_is_none() {
+        let panicked = es_crash_detail(&PreviousRun::Panicked(
+            "index out of bounds (src/main.rs:10:5)".into(),
+        ));
+        assert!(panicked.contains("index out of bounds (src/main.rs:10:5)"));
+        assert!(es_crash_detail(&PreviousRun::Vanished).contains("desde fuera"));
+        assert_eq!(es_crash_detail(&PreviousRun::Clean), "");
+    }
 
     fn event(id: i64, session: &str, kind: EventKind, tool: Option<&str>) -> Event {
         Event {
@@ -707,21 +1064,53 @@ mod tests {
     }
 
     #[test]
-    fn sessions_are_grouped_under_their_folder() {
+    fn cleaning_branches_says_what_stayed() {
+        assert_eq!(
+            cleaned_branches(0, 0),
+            "No había ramas sin trabajo pendiente."
+        );
+        assert_eq!(
+            cleaned_branches(2, 0),
+            "Se eliminaron 2 ramas sin trabajo pendiente."
+        );
+        assert!(cleaned_branches(1, 1).starts_with("Se eliminó 1 rama"));
+        assert!(cleaned_branches(1, 1).contains("1 se queda"));
+    }
+
+    #[test]
+    fn the_sidebar_lists_folders_and_each_shows_its_cards() {
         use flowba::application::overview::build_cards;
         let t = sample_timeline();
-        let cards = build_cards(&sessions(), &t, &[], T0 + 120_000);
-        let rows = grouped_rows(&cards, &HashSet::new());
-        // two folders: heading, session, heading, session
-        assert_eq!(rows.len(), 4);
-        assert!(rows[0].header && !rows[1].header && rows[2].header && !rows[3].header);
-        assert_eq!(rows[0].ago, "1");
-        assert_eq!(rows[0].title, rows[1].project);
+        let mut cards = build_cards(&sessions(), &t, &[], T0 + 120_000);
+        cards[0].branch = Some("flowba/x".into());
+        let folders = folder_rows(&cards);
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].count, 1);
+        assert_eq!(folders[0].title, cards[0].project.as_str());
+        assert_eq!(folders[0].branches, 1);
+        assert_eq!(folders[1].branches, 0);
 
-        let folded: HashSet<String> = [rows[1].cwd.to_string()].into();
-        let rows = grouped_rows(&cards, &folded);
-        assert_eq!(rows.len(), 3, "a folded folder keeps only its heading");
-        assert!(rows[0].folded);
+        assert_eq!(folder_cards(&cards, "").len(), 2, "every folder");
+        let first = folder_cards(&cards, &cards[0].group);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].branch, "flowba/x");
+        assert!(folder_cards(&cards, "/nowhere").is_empty());
+    }
+
+    #[test]
+    fn the_data_move_note_says_where_the_data_went() {
+        assert_eq!(es_data_move(&DataMove::NotNeeded), None);
+        let (note, good) = es_data_move(&DataMove::Moved {
+            from: PathBuf::from("old"),
+            to: PathBuf::from("new"),
+        })
+        .unwrap();
+        assert!(good);
+        assert!(note.contains("en new (antes en old"), "{note}");
+        assert!(!note.contains("  "), "no run of spaces: {note}");
+        let (note, good) = es_data_move(&DataMove::Failed("disk full".into())).unwrap();
+        assert!(!good);
+        assert!(note.ends_with("disk full"), "{note}");
     }
 
     #[test]
@@ -750,11 +1139,20 @@ mod tests {
         assert_eq!(rows[0].ago, "hace 1 min");
         assert_eq!(rows[1].title, "arregla los tests");
         assert_eq!(rows[1].need, "working");
-        assert!(
-            rows[1].headline.starts_with("Trabajando"),
-            "{}",
-            rows[1].headline
-        );
+        assert_eq!(rows[1].headline, "", "working: the doing line says it");
+        assert!(!rows[1].doing.is_empty());
+        assert_eq!(rows[1].asked, "", "same as the title: not repeated");
+        assert_eq!(rows[1].plan_total, 0);
+        assert_eq!(rows[1].step1.text, "", "no plan, no steps");
+    }
+
+    #[test]
+    fn elapsed_time_reads_short() {
+        assert_eq!(es_elapsed(45_000), "45 s");
+        assert_eq!(es_elapsed(8 * 60_000 + 30_000), "8 min");
+        assert_eq!(es_elapsed(3_600_000), "1 h");
+        assert_eq!(es_elapsed(3_900_000), "1 h 5 min");
+        assert_eq!(es_elapsed(-5), "0 s");
     }
 
     #[test]
@@ -837,6 +1235,62 @@ mod tests {
         assert!(es_update_error(&UpdateError::Network("timeout".into())).contains("sin conexión"));
         assert!(es_launch_error(&LaunchError::ClaudeNotFound).contains("instala Claude Code"));
         assert!(es_start_update_error(&StartUpdateError::NotInstalled).contains("instalador"));
+    }
+
+    #[test]
+    fn removing_a_branch_says_what_would_be_lost() {
+        let w = Worktree {
+            repo_root: "C:/dev/app".into(),
+            path: "C:/wt/x".into(),
+            branch: "flowba/x".into(),
+            base: "main".into(),
+        };
+        let status = |dirty_files, unmerged_commits| WorktreeStatus {
+            dirty_files,
+            unmerged_commits,
+        };
+        assert_eq!(
+            worktree_warning(&w, status(2, 1)),
+            "Eliminar la rama flowba/x perderá 2 archivos sin commit y 1 commit sin fusionar. ¿Seguro?"
+        );
+        assert_eq!(
+            delete_branch_note(&w, status(0, 0)),
+            " También se elimina su rama flowba/x y su carpeta."
+        );
+        assert!(delete_branch_note(&w, status(0, 3)).contains("3 commits sin fusionar"));
+        assert!(es_worktree_error(&WorktreeError::NotARepo).contains("no es un repositorio"));
+    }
+
+    #[test]
+    fn subagent_cards_say_how_far_it_got() {
+        assert_eq!(subagent_detail(0, 0, 0), "");
+        assert_eq!(
+            subagent_detail(1, 4_080, 444),
+            "1 herramienta · 4 s · 444 tokens"
+        );
+        assert_eq!(
+            subagent_detail(12, 95_000, 44_644),
+            "12 herramientas · 1 min 35 s · 44k tokens"
+        );
+        let mut agent = Subagent {
+            id: "t1".into(),
+            description: "count files".into(),
+            kind: "general-purpose".into(),
+            activity: "Finding *".into(),
+            tool_uses: 1,
+            tokens: 0,
+            duration_ms: 0,
+            last_text: "\n2\nmore".into(),
+            status: SubagentStatus::Running,
+            summary: String::new(),
+        };
+        let row = subagent_row(&agent);
+        assert_eq!(row.status, "running");
+        assert_eq!(row.activity, "Finding *");
+        assert_eq!(row.text, "2");
+        agent.status = SubagentStatus::Done;
+        agent.summary = "There are 2 files.\nDetails...".into();
+        assert_eq!(subagent_row(&agent).activity, "There are 2 files.");
     }
 
     #[test]

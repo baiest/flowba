@@ -4,12 +4,13 @@
 //! use cases.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 use crate::domain::{
     AgentEvent, AttentionId, AttentionItem, AttentionKind, Event, EventId, Millis, NewAttention,
-    NewEvent, PermissionAnswer, Session, SessionId, TitleSource,
+    NewEvent, PermissionAnswer, Session, SessionId, SessionOptions, TitleSource, Worktree,
+    WorktreeStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +79,49 @@ pub trait SessionStore: Send + Sync {
     fn set_last_message(&self, id: &SessionId, message: &str, at: Millis) -> StoreResult<bool>;
     /// The user opened the session. False if no such session.
     fn mark_seen(&self, id: &SessionId, at: Millis) -> StoreResult<bool>;
+    /// How Flowba last ran this session (none if it never did).
+    fn options(&self, id: &SessionId) -> StoreResult<Option<SessionOptions>>;
+    /// Insert or replace; kept even before the hook records the session.
+    fn save_options(&self, id: &SessionId, options: &SessionOptions) -> StoreResult<()>;
+    /// The worktree Flowba made for this session, if any.
+    fn worktree(&self, id: &SessionId) -> StoreResult<Option<Worktree>>;
+    /// Every session that has a worktree.
+    fn worktrees(&self) -> StoreResult<Vec<(SessionId, Worktree)>>;
+    /// Insert or replace.
+    fn save_worktree(&self, id: &SessionId, worktree: &Worktree) -> StoreResult<()>;
+    /// The worktree is gone. False if there was none.
+    fn delete_worktree(&self, id: &SessionId) -> StoreResult<bool>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeError {
+    GitNotFound,
+    NotARepo,
+    /// git ran and refused; its message.
+    Failed(String),
+}
+
+impl fmt::Display for WorktreeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GitNotFound => f.write_str("git is not installed or not on PATH"),
+            Self::NotARepo => f.write_str("the folder is not in a git repository"),
+            Self::Failed(e) => write!(f, "git failed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for WorktreeError {}
+
+/// Looks after the worktree + branch a session works on (Claude Code makes
+/// them, with EnterWorktree).
+pub trait WorktreeManager: Send + Sync {
+    /// The top folder of the repository `dir` is in; `None` outside git.
+    fn repo_root(&self, dir: &Path) -> Option<PathBuf>;
+    fn status(&self, worktree: &Worktree) -> Result<WorktreeStatus, WorktreeError>;
+    /// Removes the folder and deletes the branch. Without `force`, refuses
+    /// when [`WorktreeStatus::is_clean`] is false.
+    fn remove(&self, worktree: &Worktree, force: bool) -> Result<(), WorktreeError>;
 }
 
 pub trait AttentionStore: Send + Sync {
@@ -108,6 +152,8 @@ pub enum HostError {
     Closed,
     /// Writing to the process failed.
     Io(String),
+    /// A model, effort or mode Flowba does not offer.
+    InvalidOption(String),
 }
 
 impl fmt::Display for HostError {
@@ -117,6 +163,7 @@ impl fmt::Display for HostError {
             Self::Spawn(e) => write!(f, "could not start Claude Code: {e}"),
             Self::Closed => f.write_str("the session is no longer running"),
             Self::Io(e) => write!(f, "could not talk to Claude Code: {e}"),
+            Self::InvalidOption(v) => write!(f, "option not offered: {v}"),
         }
     }
 }
@@ -131,8 +178,15 @@ pub struct AgentHandle {
 
 /// Runs Claude Code sessions without a terminal.
 pub trait AgentHost: Send + Sync {
-    /// A new conversation in `cwd`, or `resume` an existing one.
-    fn start(&self, cwd: &Path, resume: Option<&SessionId>) -> Result<AgentHandle, HostError>;
+    /// A new conversation in `cwd`, or `resume` an existing one. `isolate`:
+    /// Claude moves to a worktree and branch of its own before it changes code.
+    fn start(
+        &self,
+        cwd: &Path,
+        resume: Option<&SessionId>,
+        options: &SessionOptions,
+        isolate: bool,
+    ) -> Result<AgentHandle, HostError>;
 }
 
 pub trait AgentControl: Send {
@@ -148,6 +202,13 @@ pub trait AgentControl: Send {
     ) -> Result<(), HostError>;
     /// Cuts the running turn short; the process stays alive.
     fn interrupt(&mut self) -> Result<(), HostError>;
+    /// Changes how the session asks for permission (see
+    /// [`crate::domain::PERMISSION_MODES`]).
+    fn set_permission_mode(&mut self, mode: &str) -> Result<(), HostError>;
+    /// Changes the model (an alias like `opus`; `default` for Claude's own).
+    fn set_model(&mut self, model: &str) -> Result<(), HostError>;
+    /// Changes the effort level (empty for Claude's own default).
+    fn set_effort(&mut self, effort: &str) -> Result<(), HostError>;
     /// Ends the process (closing its input first, then forcing it).
     fn stop(&mut self);
 }

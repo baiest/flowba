@@ -4,14 +4,15 @@ mod common;
 
 use flowba::application::normalize::normalize;
 use flowba::application::overview::{
-    Activity, ActivitySummary, FinishNotifier, Need, activity_text_es, build_cards, filter_cards,
-    summarize_latest_turn,
+    Activity, ActivitySummary, FinishNotifier, Need, activity_text_es, apply_worktrees,
+    build_cards, filter_cards, same_folder, summarize_latest_turn,
 };
 use flowba::application::timeline::Timeline;
 use flowba::domain::{
     AttentionId, AttentionItem, AttentionKind, Event, EventId, Session, SessionDigest, SessionId,
-    SessionStatus,
+    SessionStatus, Worktree,
 };
+use serde_json::json;
 
 const T0: i64 = 1_764_758_400_000;
 const NOW: i64 = T0 + 600_000;
@@ -158,16 +159,45 @@ fn a_working_session_shows_its_latest_activity() {
     }
     let sessions = [session("w", "api", SessionStatus::Active, T0 + 2_000)];
     let cards = build_cards(&sessions, &timeline, &[], NOW);
-    assert!(
-        cards[0].headline.starts_with("Trabajando · "),
-        "{}",
-        cards[0].headline
-    );
-    assert!(
-        cards[0].headline.contains("cargo test"),
-        "{}",
-        cards[0].headline
-    );
+    assert_eq!(cards[0].activity, Activity::Running);
+    assert_eq!(cards[0].doing_object.as_deref(), Some("cargo test"));
+    // Started at T0 + 2 s, now is T0 + 10 min.
+    assert_eq!(cards[0].doing_for, Some(598_000));
+    assert_eq!(cards[0].headline, "", "the doing line says it all");
+}
+
+#[test]
+fn a_card_says_what_was_asked_and_where_the_plan_is() {
+    let mut timeline = Timeline::default();
+    let todos: Vec<_> = (1..=6)
+        .map(|n| {
+            let status = match n {
+                1 | 2 => "completed",
+                3 => "in_progress",
+                _ => "pending",
+            };
+            json!({"content": format!("Paso {n}"), "status": status, "activeForm": "x"})
+        })
+        .collect();
+    for (id, raw) in [
+        common::prompt("p", "Arregla el login\ny los tests"),
+        common::post_tool("p", "t1", "TodoWrite", json!({"todos": todos}), json!({})),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = i64::try_from(id).unwrap() + 1;
+        timeline.apply(&Event {
+            id: EventId(id),
+            data: normalize(raw, T0 + id * 1_000).unwrap(),
+        });
+    }
+    let sessions = [session("p", "api", SessionStatus::Active, T0 + 2_000)];
+    let card = &build_cards(&sessions, &timeline, &[], NOW)[0];
+    assert_eq!(card.asked.as_deref(), Some("Arregla el login"));
+    assert_eq!((card.plan_done, card.plan_total), (2, 6));
+    let shown: Vec<_> = card.steps.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(shown, ["Paso 2", "Paso 3", "Paso 4", "Paso 5"]);
 }
 
 #[test]
@@ -404,4 +434,34 @@ fn a_card_shows_what_the_session_is_doing_as_one_icon() {
         Activity::Idle
     );
     assert_eq!(Activity::Editing.label_es(), "Editando");
+}
+
+#[test]
+fn a_session_in_a_worktree_stays_under_its_project_with_its_branch() {
+    let main = session("main", "app", SessionStatus::Done, T0 + 2);
+    let mut isolated = session("iso", "app", SessionStatus::Done, T0 + 1);
+    isolated.cwd = r"C:\Users\me\flowba\worktrees\app-1a2b\20261204-1530".into();
+    isolated.project = "20261204-1530".into();
+    let mut cards = build_cards(&[main, isolated], &Timeline::default(), &[], NOW);
+    let worktree = Worktree {
+        // git spells it with forward slashes.
+        repo_root: "C:/dev/app".into(),
+        path: "C:/Users/me/flowba/worktrees/app-1a2b/20261204-1530".into(),
+        branch: "flowba/20261204-1530".into(),
+        base: "main".into(),
+    };
+    apply_worktrees(&mut cards, &[(sid("iso"), worktree)]);
+
+    let iso = card_of(&cards, "iso");
+    let main = card_of(&cards, "main");
+    assert_eq!(iso.group, main.group, "same folder in the sidebar");
+    assert_eq!(iso.project, "app");
+    assert_eq!(iso.branch.as_deref(), Some("flowba/20261204-1530"));
+    assert_eq!(main.branch, None);
+}
+
+#[test]
+fn folders_compare_across_slashes_and_trailing_separators() {
+    assert!(same_folder("C:/dev/app", r"C:\dev\app\"));
+    assert!(!same_folder("C:/dev/app", "C:/dev/app2"));
 }

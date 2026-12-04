@@ -10,7 +10,7 @@ use crate::application::ports::{
 };
 use crate::domain::{
     AttentionId, AttentionItem, AttentionKind, Event, EventId, Millis, NewAttention, NewEvent,
-    Session, SessionId, TitleSource,
+    Session, SessionId, SessionOptions, TitleSource, Worktree,
 };
 
 fn lock<T>(m: &Mutex<T>) -> StoreResult<std::sync::MutexGuard<'_, T>> {
@@ -101,6 +101,8 @@ impl EventStore for InMemoryEventStore {
 #[derive(Default)]
 pub struct InMemorySessionStore {
     sessions: Mutex<HashMap<SessionId, Session>>,
+    options: Mutex<HashMap<SessionId, SessionOptions>>,
+    worktrees: Mutex<HashMap<SessionId, Worktree>>,
 }
 
 impl SessionStore for InMemorySessionStore {
@@ -130,7 +132,40 @@ impl SessionStore for InMemorySessionStore {
     }
 
     fn delete(&self, id: &SessionId) -> StoreResult<bool> {
+        lock(&self.options)?.remove(id);
+        lock(&self.worktrees)?.remove(id);
         Ok(lock(&self.sessions)?.remove(id).is_some())
+    }
+
+    fn options(&self, id: &SessionId) -> StoreResult<Option<SessionOptions>> {
+        Ok(lock(&self.options)?.get(id).cloned())
+    }
+
+    fn worktree(&self, id: &SessionId) -> StoreResult<Option<Worktree>> {
+        Ok(lock(&self.worktrees)?.get(id).cloned())
+    }
+
+    fn worktrees(&self) -> StoreResult<Vec<(SessionId, Worktree)>> {
+        let mut all: Vec<_> = lock(&self.worktrees)?
+            .iter()
+            .map(|(id, w)| (id.clone(), w.clone()))
+            .collect();
+        all.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        Ok(all)
+    }
+
+    fn save_worktree(&self, id: &SessionId, worktree: &Worktree) -> StoreResult<()> {
+        lock(&self.worktrees)?.insert(id.clone(), worktree.clone());
+        Ok(())
+    }
+
+    fn delete_worktree(&self, id: &SessionId) -> StoreResult<bool> {
+        Ok(lock(&self.worktrees)?.remove(id).is_some())
+    }
+
+    fn save_options(&self, id: &SessionId, options: &SessionOptions) -> StoreResult<()> {
+        lock(&self.options)?.insert(id.clone(), options.clone());
+        Ok(())
     }
 
     fn set_title(

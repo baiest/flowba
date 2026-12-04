@@ -260,6 +260,66 @@ pub(crate) fn describe_tool(tool: &str, input: Option<&Value>) -> String {
     truncate(line.trim_end_matches([' ', ':']), SUMMARY_MAX_CHARS)
 }
 
+/// How long a permission question may be at a glance.
+pub const PROMPT_MAX_CHARS: usize = 60;
+
+/// What a permission request asks, short enough for one line: the first line
+/// of a command, a file's name without its folder. The full request stays in
+/// the detail.
+pub fn short_prompt(tool: &str, input: &Value) -> String {
+    let field = |name: &str| input.get(name).and_then(Value::as_str);
+    let file = field("file_path").or_else(|| field("notebook_path"));
+    short_action(tool, field("command"), file, field("url"))
+}
+
+/// [`short_prompt`] from the parts a hook event keeps.
+pub fn short_action(
+    tool: &str,
+    command: Option<&str>,
+    file: Option<&str>,
+    url: Option<&str>,
+) -> String {
+    let name = |path: &str| {
+        let trimmed = path.trim_end_matches(['/', '\\']);
+        trimmed
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(trimmed)
+            .to_string()
+    };
+    let line = match (tool, command, file, url) {
+        (_, Some(command), _, _) => {
+            let first = command.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+            let more = command.trim().lines().count() > 1;
+            let first = truncate(first.trim(), PROMPT_MAX_CHARS - 10);
+            if more && !first.ends_with('…') {
+                format!("Ejecutar {first} …")
+            } else {
+                format!("Ejecutar {first}")
+            }
+        }
+        ("Write", _, Some(f), _) => format!("Escribir {}", name(f)),
+        ("Read", _, Some(f), _) => format!("Leer {}", name(f)),
+        (_, _, Some(f), _) => format!("Editar {}", name(f)),
+        (_, _, _, Some(u)) => {
+            let host = u
+                .split("://")
+                .nth(1)
+                .unwrap_or(u)
+                .split('/')
+                .next()
+                .unwrap_or(u);
+            format!("Abrir {host}")
+        }
+        ("Task" | "Agent", ..) => "Lanzar un subagente".to_string(),
+        (other, ..) => format!(
+            "Usar {}",
+            mcp_label(other).unwrap_or_else(|| other.to_string())
+        ),
+    };
+    truncate(&line, PROMPT_MAX_CHARS)
+}
+
 /// `mcp__server__some_tool` → `MCP server · some tool`.
 fn mcp_label(tool: &str) -> Option<String> {
     let (server, name) = tool.strip_prefix("mcp__")?.split_once("__")?;

@@ -133,6 +133,24 @@ Start a **new** Claude Code session in the test project.
       finish a turn: within seconds the card gets a short name; no extra
       session appears in Flowba nor in `claude --resume`.
 
+## 9a. Folders and cards
+- [ ] The sidebar shows folders only, each with its session count; a green dot
+      while one works and an amber count when one waits for you.
+- [ ] Picking a folder shows its sessions as cards side by side; widening the
+      window adds columns. **Todas las sesiones** shows all of them, each card
+      tagged with its project.
+- [ ] A card opens the session; **←** comes back to the same folder.
+- [ ] **Actividad** shows the timeline with its filters; **Sesiones** returns.
+- [ ] The bell shows the pending count; it opens the inbox over the page,
+      clicking outside or **×** closes it, and an item opens its session.
+- [ ] A permission request reads like "Ejecutar cargo test" / "Editar
+      main.rs"; **Detalle** shows the whole command.
+- [ ] The diff icon (**Cambios**) is hidden in a clean folder and appears
+      within ~5 s of a file changing.
+- [ ] Hovering each icon in a session's header shows its name.
+- [ ] The broom in a folder's header removes clean branches of closed
+      sessions and says how many stayed.
+
 ## 9b. Sessions inside Flowba
 - [ ] **Nueva sesión** opens no terminal window. Type a message: the answer
       streams in; the card shows an icon that changes (thinking, editing…).
@@ -148,6 +166,22 @@ Start a **new** Claude Code session in the test project.
 - [ ] **Cambios** on a session in a git folder lists the changed and new files;
       picking one shows green additions, red removals and line numbers. In a
       folder without git it says so instead of failing.
+- [ ] **Nueva sesión** in a git folder: no branch yet. Ask a question: still
+      none. Ask for a code change: before editing, Claude opens a branch
+      named after the task (`worktree-<task>`); the session shows a branch
+      tag and stays under its project; `git worktree list` shows
+      `.claude/worktrees/<task>`, and `git status` in the main checkout stays
+      clean.
+- [ ] Two sessions changing code in the same repo get different branches.
+- [ ] **Continuar** on a session with a branch keeps working in that branch.
+- [ ] **Eliminar rama** on a session with no changes removes the folder and
+      the branch at once. With an uncommitted file or an unmerged commit it
+      warns first; **Cancelar** keeps everything, **Eliminar rama igual**
+      removes it.
+- [ ] **Eliminar** a session that has a branch: the warning mentions it, and
+      confirming removes the branch too.
+- [ ] Untick **Rama propia al cambiar código** in the new-session menu: the
+      next session edits the project folder itself; the choice is remembered.
 
 ## 10. Persistence and robustness
 - [ ] Close and reopen Flowba: the history is still there.

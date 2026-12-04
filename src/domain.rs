@@ -318,6 +318,82 @@ pub fn project_name_from_cwd(cwd: &str) -> String {
         .unwrap_or_else(|| "(sin proyecto)".to_string())
 }
 
+/// How a Claude Code session Flowba runs is launched: model, effort and
+/// permission mode, with Claude Code's own names. An empty model or effort
+/// leaves Claude Code's default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionOptions {
+    pub model: String,
+    pub effort: String,
+    pub mode: String,
+}
+
+/// Permission modes Flowba offers: asks first (manual), accepts file edits,
+/// plans without touching anything, or lets Claude's classifier decide.
+pub const PERMISSION_MODES: [&str; 4] = ["default", "acceptEdits", "plan", "auto"];
+/// Model aliases Flowba offers; empty is Claude Code's default.
+pub const MODELS: [&str; 6] = ["", "fable", "opus", "sonnet", "haiku", "opusplan"];
+/// Effort levels Flowba offers; empty is Claude Code's default.
+pub const EFFORTS: [&str; 6] = ["", "low", "medium", "high", "xhigh", "max"];
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            effort: String::new(),
+            mode: PERMISSION_MODES[0].to_string(),
+        }
+    }
+}
+
+impl SessionOptions {
+    /// The same options with anything Flowba does not offer replaced by the
+    /// default (stored values may come from another version).
+    pub fn sanitized(&self) -> Self {
+        let pick = |value: &str, allowed: &[&str], fallback: &str| {
+            if allowed.contains(&value) {
+                value.to_string()
+            } else {
+                fallback.to_string()
+            }
+        };
+        Self {
+            model: pick(&self.model, &MODELS, ""),
+            effort: pick(&self.effort, &EFFORTS, ""),
+            mode: pick(&self.mode, &PERMISSION_MODES, PERMISSION_MODES[0]),
+        }
+    }
+}
+
+/// A git worktree Flowba made so one session works on its own branch,
+/// apart from the main checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    /// The repository it belongs to (its main working folder).
+    pub repo_root: String,
+    /// Where the worktree is checked out; the session runs there.
+    pub path: String,
+    /// Named by Claude after the task (`worktree-<task>`).
+    pub branch: String,
+    /// The branch (or commit) it started from; empty when not known.
+    pub base: String,
+}
+
+/// What would be lost by removing a worktree and its branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WorktreeStatus {
+    /// Files changed and not committed.
+    pub dirty_files: usize,
+    /// Commits on the branch that no other local branch has.
+    pub unmerged_commits: usize,
+}
+
+impl WorktreeStatus {
+    pub fn is_clean(&self) -> bool {
+        self.dirty_files == 0 && self.unmerged_commits == 0
+    }
+}
+
 /// The person's answer to a permission request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionAnswer {
@@ -345,9 +421,20 @@ pub enum AgentEvent {
         id: String,
         ok: bool,
     },
+    /// A call of a step-list tool (see `application::plan`) went through.
+    /// `input` and `response` are JSON; `response` is missing when Claude
+    /// did not give a structured result.
+    PlanToolDone {
+        id: String,
+        tool: String,
+        input: String,
+        response: Option<String>,
+    },
     /// Claude waits for the person to allow or deny a tool.
     PermissionAsked {
         request_id: String,
+        /// The tool call it is about (empty if Claude did not say).
+        tool_use_id: String,
         tool: String,
         summary: String,
         /// The tool input as JSON, to hand back when allowing.
@@ -360,6 +447,49 @@ pub enum AgentEvent {
     TurnEnded {
         ok: bool,
         interrupted: bool,
+    },
+    /// Claude started a sub-agent; `id` is the tool call that launched it.
+    SubagentStarted {
+        id: String,
+        description: String,
+        /// Its type, e.g. `general-purpose`, `Explore`.
+        kind: String,
+    },
+    /// What a sub-agent is doing now and how much it has done.
+    SubagentProgress {
+        id: String,
+        activity: String,
+        tool_uses: u32,
+        tokens: u64,
+        duration_ms: u64,
+    },
+    /// A sub-agent called a tool (tool call id), so a permission request
+    /// for that call can say which sub-agent asks.
+    SubagentTool {
+        id: String,
+        tool_use_id: String,
+    },
+    /// Text a sub-agent wrote.
+    SubagentText {
+        id: String,
+        text: String,
+    },
+    /// A sub-agent is done; `summary` is its report.
+    SubagentFinished {
+        id: String,
+        ok: bool,
+        summary: String,
+    },
+    /// Claude Code switched the permission mode by itself (for example
+    /// leaving plan mode once the plan is accepted).
+    ModeChanged {
+        mode: String,
+    },
+    /// Claude moved the session into a worktree of its own (EnterWorktree):
+    /// its folder and the branch it named.
+    WorktreeEntered {
+        path: String,
+        branch: String,
     },
     /// The process is gone.
     Exited,

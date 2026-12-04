@@ -6,6 +6,102 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 
 ## [Unreleased]
 
+## [0.0.1-beta.5] - 2026-12-04
+
+### Added
+- **Each card says what is going on, without opening it.** What it is doing
+  and on what ("Ejecutando cargo test · 8 min", "Editando callback.ts"), what
+  you last asked it ("Tú: …"), and its plan when Claude keeps one: a progress
+  bar with "2/5" and the steps around the current one (done, under way,
+  still to do). The plan is read from `TodoWrite`, `TaskCreate`/`TaskUpdate`
+  and Claude Desktop's step list; a finished plan clears on your next message.
+- **Error log.** Flowba writes what it cannot show on screen to
+  `logs/flowba.log` in its data folder: every panic, on any thread, with its
+  source location and backtrace, and errors that used to be dropped (title
+  generation, renaming, inbox updates). Claude Code's own error output and
+  lines Flowba cannot read go to `logs/claude.log`. Both rotate at 1 MiB.
+- **Crash notice.** If the previous run ended without closing, a banner says so
+  and opens the log in one click. **Ajustes → Datos → Ver registro de
+  errores** opens it at any time.
+
+- **Model, effort and mode per session.** Under the message box, three pickers
+  (**Modo**, **Modelo**, **Esfuerzo**) choose how Claude works: Manual,
+  Ediciones, Plan or Auto; Fable, Opus, Sonnet, Haiku or Claude's default; and
+  effort from Bajo to Máx. Changes apply to the running session at once,
+  are kept for when you continue it, and become the default for new
+  sessions. When Claude leaves plan mode by itself, the picker follows.
+
+- **Sub-agents as cards.** When Claude launches sub-agents, the session shows
+  one card each above the message box: what it is for, what it is doing now
+  ("Buscando *"), how far it got (tools, time, tokens) and, when done, its
+  report. Their messages no longer mix into Claude's answer.
+
+- **A branch per session, when it starts changing code.** In a git repository,
+  Claude opens a worktree and branch of its own right before its first change
+  to the code, named after the task (`worktree-arreglar-login`, under
+  `.claude/worktrees/`, kept out of `git status`). Questions and reading need
+  no branch. Parallel sessions never edit the same files, and **Continuar**
+  picks the branch up again. The session stays listed under its project,
+  with a branch tag (fork icon and its name).
+  **Eliminar rama** removes the folder and the branch in one click, and asks
+  first when that would lose uncommitted files or commits not merged into any
+  other branch. Deleting the session removes its branch too. Turn it off in the
+  new-session menu (**Rama propia al cambiar código**); folders outside git
+  work as before.
+
+### Changed
+- **The pickers say what you get, with icons.** No more "Predeterminado":
+  when a session picks no model or effort, the pickers show Claude Code's
+  own setting (for example "Opus Plan" and "Bajo" from `~/.claude/settings.json`).
+  New model choice: Opus Plan. Their arrows are always shown, so hovering no
+  longer shifts the row.
+- **Data moved to `%USERPROFILE%\.flowba` (Windows).** Claude Desktop is a
+  packaged app, and Windows gives packaged apps, and every process they start,
+  a private copy of `AppData`. Sessions run from Claude Desktop were recorded
+  into that copy, so Flowba never showed them, and Flowba started from Claude
+  Desktop saw different data. On first start Flowba copies its database and
+  preferences to the new folder, keeps the old one as a backup (with a
+  `MOVED.txt` note), and points the hook at the new place.
+- **Quieter message box.** One rounded row with the send button inside; the
+  model, effort and mode sit under it as plain text, like Claude Desktop.
+- Flowba's own naming calls never show up as sessions, even with a hook
+  installed by an older Flowba (they are forgotten on sight).
+- **Write from anywhere.** The message box is always there. Over a folder's
+  cards it starts a new session in that folder with what you wrote; inside a
+  session Flowba is not running, it reopens the session and sends it (asking
+  first if the session still looks open elsewhere). The pickers there choose
+  how it will start.
+- **Session names say what the session is about.** Claude names each session
+  like a task ("Reducir tiempos del pipeline y release") instead of showing the
+  first message cut at 60 characters. It is now on by default (turn it off in
+  **Ajustes**), takes a second look at the third message, and on startup also
+  names sessions used in the last day.
+- `hook.log` entries use a readable local timestamp instead of milliseconds.
+- **Permission requests wait in line.** A second request no longer replaces
+  the first (which then never got an answer and left the session stuck); the
+  banner shows the oldest one, says which sub-agent asks, and how many wait.
+- When a background sub-agent finishes and Claude answers again by itself,
+  the new answer replaces the old one instead of being appended to it.
+- **The message box wraps.** Long text no longer widens the window: it wraps,
+  the box grows up to about eight lines and then scrolls. Enter sends,
+  Shift+Enter starts a new line.
+- **Folders, then cards.** The sidebar lists only project folders, with how
+  many sessions each has, a dot when one is working and a count of what waits
+  for you. Picking one shows its sessions as cards side by side, filling the
+  window; **Todas las sesiones** shows every folder's. A card opens the
+  session; **←** goes back. The global timeline is the **Actividad** tab.
+- **The inbox is a bell.** The right-hand column is gone: a bell with a count
+  opens the pending items over the page.
+- **Short approval prompts.** "Ejecutar cargo test", "Editar main.rs": one
+  line instead of the whole command; **Detalle** shows all of it.
+- **Icon actions.** Changes, terminal, new session here, rename, delete and
+  delete branch are icon buttons (their name shows on hover).
+- **Cambios** only shows when the session's folder has changes (checked in the
+  background every few seconds).
+- **Limpiar ramas** (broom, in a folder's header) removes the branch of every
+  session there that would lose nothing; sessions open in Flowba and branches
+  with work stay.
+
 ## [0.0.1-beta.4] - 2026-12-03
 
 ### Added

@@ -13,38 +13,51 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::Local;
 use flowba::application::changes::{ChangeSource, ChangesResult, FileChange, proposed_change};
 use flowba::application::forget::forget_session;
 use flowba::application::live::PermissionPrompt;
+use flowba::application::normalize::short_prompt;
 use flowba::application::observer::EventBus;
 use flowba::application::observers::TimelineFeed;
 use flowba::application::overview::{
-    Activity, FinishNotifier, Need, SessionCard, build_cards, filter_cards, summarize_latest_turn,
+    Activity, FinishNotifier, Need, SessionCard, apply_worktrees, build_cards, filter_cards,
+    same_folder, summarize_latest_turn,
 };
 use flowba::application::poller::StorePoller;
-use flowba::application::ports::{AttentionStore, Clock, EventStore, SessionStore};
+use flowba::application::ports::{
+    AttentionStore, Clock, EventStore, SessionStore, WorktreeManager,
+};
 use flowba::application::timeline::Timeline;
 use flowba::application::titles::{
-    TITLE_MAX_CHARS, TitleRefresher, TitleRequest, generate_and_store,
+    self as titles, STARTUP_LOOKBACK_MS, TITLE_MAX_CHARS, TitleRefresher, TitleRequest,
+    generate_and_store,
 };
 use flowba::domain::{
     AttentionId, AttentionItem, PermissionAnswer, Session, SessionId, TitleSource,
 };
 use flowba::infrastructure::claude_host::ClaudeHost;
+use flowba::infrastructure::claude_settings::read_settings;
 use flowba::infrastructure::claude_titles::ClaudeTitleGenerator;
 use flowba::infrastructure::clock::SystemClock;
+use flowba::infrastructure::data_move::{DataMove, move_legacy_data};
 use flowba::infrastructure::desktop;
+use flowba::infrastructure::error_log::{
+    self, APP_LOG_FILE, CLAUDE_LOG_FILE, ErrorLog, PreviousRun, panic_message, panic_report,
+};
 use flowba::infrastructure::git_changes::GitChanges;
+use flowba::infrastructure::git_worktrees::GitWorktrees;
 use flowba::infrastructure::github_releases::GitHubReleases;
 use flowba::infrastructure::hook_setup::{HookSetup, HookState, shipped_hook};
 use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
 };
-use flowba::infrastructure::paths::{data_dir, db_path, no_project_dir, system_env};
+use flowba::infrastructure::paths::{
+    claude_settings_path, data_dir, db_path, legacy_data_dir, logs_dir, no_project_dir, system_env,
+};
 use flowba::infrastructure::preferences::{PREFERENCES_FILE, Preferences};
 use flowba::infrastructure::sqlite::SqliteStore;
 use flowba::infrastructure::terminal;
@@ -108,6 +121,9 @@ fn local_offset_secs() -> i32 {
 /// UI state that lives on the Slint thread.
 /// How often the open Cambios view re-reads `git diff`.
 const CHANGES_EVERY: Duration = Duration::from_secs(2);
+/// How often the selected session's folder is checked for changes, to show
+/// "Cambios" only when there is something to see.
+const DIRTY_EVERY: Duration = Duration::from_secs(5);
 
 struct Screen {
     app: slint::Weak<AppWindow>,
@@ -118,6 +134,7 @@ struct Screen {
     clock: SystemClock,
     rows: Rc<VecModel<TimelineRow>>,
     sidebar: Rc<VecModel<SidebarRow>>,
+    folders: Rc<VecModel<FolderRow>>,
     inbox: Rc<VecModel<AttentionRow>>,
     expanded: RefCell<HashSet<String>>,
     labels: RefCell<HashMap<SessionId, String>>,
@@ -131,13 +148,17 @@ struct Screen {
     updates: UpdateFlow,
     live: live::LiveSessions,
     prefs_path: PathBuf,
+    /// Where Flowba's naming calls run; sessions there are its own, not the user's.
+    titles_dir: PathBuf,
     finishes: RefCell<FinishNotifier>,
     changes: Arc<dyn ChangeSource>,
+    worktrees: Arc<dyn WorktreeManager>,
     /// The answer of the running `git diff`, if any.
     changes_rx: RefCell<Option<Receiver<ChangesResult>>>,
     change_data: RefCell<Vec<FileChange>>,
     /// The diff of the change a permission asks for, and whose it is.
     perm_lines: Rc<VecModel<DiffRow>>,
+    subagents: Rc<VecModel<SubagentRow>>,
     perm_shown: RefCell<String>,
     /// The file whose diff is shown, so a refresh keeps it.
     change_path: RefCell<String>,
@@ -145,11 +166,21 @@ struct Screen {
     changes_at: Cell<Option<std::time::Instant>>,
     change_files: Rc<VecModel<ChangeFile>>,
     change_lines: Rc<VecModel<DiffRow>>,
-    /// Folders folded in the sidebar (by working directory).
-    folded: RefCell<HashSet<String>>,
+    /// The background check for uncommitted changes: (session, has changes).
+    dirty_rx: RefCell<Option<Receiver<(String, bool)>>>,
+    dirty_at: Cell<Option<std::time::Instant>>,
+    /// Last known answer per session.
+    dirty: RefCell<HashMap<String, bool>>,
     titles: RefCell<TitleRefresher>,
     /// Requests for the thread that asks Claude Code for session names.
     title_requests: Sender<(SessionId, TitleRequest)>,
+    /// A message written to a session Flowba was not running: (session,
+    /// text), sent once it is reopened (after "Continuar igual" if it seemed
+    /// open elsewhere).
+    pending_message: RefCell<Option<(String, String)>>,
+    /// Claude Code's own model and effort as labels, with the settings
+    /// file's modification time they were read at.
+    claude_defaults: RefCell<Option<(std::time::SystemTime, (String, String))>>,
 }
 
 impl Screen {
@@ -225,10 +256,35 @@ impl Screen {
         let Ok(id) = SessionId::new(selected) else {
             return;
         };
-        match self.live.resume(&target.cwd, &id) {
+        let prefs = Preferences::load(&self.prefs_path);
+        // A session that moved to its own worktree is resumed from its
+        // repository, where Claude Code keeps the conversation; Claude goes
+        // back into the worktree by itself.
+        let cwd = match self.sessions.worktree(&id) {
+            Ok(Some(w)) if Path::new(&w.repo_root).is_dir() => PathBuf::from(w.repo_root),
+            _ => target.cwd.clone(),
+        };
+        let isolate = self.wants_isolation(&cwd, true, &prefs);
+        match self
+            .live
+            .resume(&cwd, &id, prefs.session_defaults(), isolate)
+        {
             Ok(()) => {
                 app.set_show_activity(false);
-                show_launch(&app, "Sesión reabierta. Escribe tu mensaje.".into(), true);
+                let pending = self.pending_message.borrow_mut().take();
+                match pending.filter(|(session, _)| session == id.as_str()) {
+                    Some((_, text)) => match self.live.send(id.as_str(), &text) {
+                        Ok(()) => show_launch(&app, "Sesión reabierta.".into(), true),
+                        Err(e) => show_launch(
+                            &app,
+                            format!("No se pudo enviar: {}", gui::es_host_error(&e)),
+                            false,
+                        ),
+                    },
+                    None => {
+                        show_launch(&app, "Sesión reabierta. Escribe tu mensaje.".into(), true);
+                    }
+                }
                 self.refresh(true);
             }
             Err(e) => show_launch(
@@ -261,17 +317,7 @@ impl Screen {
             return;
         }
         let selected = app.get_selected_session().to_string();
-        let cwd = match self.live.view(&selected) {
-            Some(view) => Some(view.cwd),
-            None => self
-                .sessions
-                .list()
-                .unwrap_or_default()
-                .into_iter()
-                .find(|s| s.id.as_str() == selected)
-                .map(|s| PathBuf::from(s.cwd)),
-        };
-        let Some(cwd) = cwd else {
+        let Some(cwd) = self.session_cwd(&selected) else {
             return;
         };
         app.set_changes_folder(cwd.display().to_string().into());
@@ -282,6 +328,110 @@ impl Screen {
         std::thread::spawn(move || {
             let _ = tx.send(source.changes(&cwd));
         });
+    }
+
+    /// Where a session works: its live process's folder, or the stored one.
+    fn session_cwd(&self, selected: &str) -> Option<PathBuf> {
+        match self.live.view(selected) {
+            Some(view) => Some(view.cwd),
+            None => self
+                .sessions
+                .list()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|s| s.id.as_str() == selected)
+                .map(|s| PathBuf::from(s.cwd)),
+        }
+    }
+
+    /// "Cambios" shows only when the selected session's folder has changes;
+    /// `git` runs on its own thread every few seconds.
+    fn keep_dirty_fresh(&self, app: &AppWindow) {
+        let answer = match self.dirty_rx.borrow().as_ref().map(Receiver::try_recv) {
+            Some(Ok(answer)) => Some(Ok(answer)),
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Some(Err(())),
+            _ => None,
+        };
+        if let Some(answer) = answer {
+            *self.dirty_rx.borrow_mut() = None;
+            if let Ok((session, dirty)) = answer {
+                self.dirty.borrow_mut().insert(session, dirty);
+            }
+        }
+        let selected = app.get_selected_session().to_string();
+        let known = self.dirty.borrow().get(&selected).copied();
+        app.set_has_changes(known.unwrap_or(false));
+        if selected.is_empty() || self.dirty_rx.borrow().is_some() {
+            return;
+        }
+        let due = known.is_none()
+            || self
+                .dirty_at
+                .get()
+                .is_none_or(|at| at.elapsed() >= DIRTY_EVERY);
+        if !due {
+            return;
+        }
+        let Some(cwd) = self.session_cwd(&selected) else {
+            return;
+        };
+        self.dirty_at.set(Some(std::time::Instant::now()));
+        let source = self.changes.clone();
+        let (tx, rx) = channel();
+        *self.dirty_rx.borrow_mut() = Some(rx);
+        std::thread::spawn(move || {
+            // Outside git there is nothing to show either.
+            let dirty = source.changes(&cwd).is_ok_and(|files| !files.is_empty());
+            let _ = tx.send((selected, dirty));
+        });
+    }
+
+    /// Removes the branch of every session in `folder` that would lose
+    /// nothing; sessions open in Flowba keep theirs.
+    fn clean_branches(&self, folder: &str) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let worktrees = match self.sessions.worktrees() {
+            Ok(w) => w,
+            Err(e) => {
+                show_launch(
+                    &app,
+                    format!("No se pudieron leer las ramas: {}", e.message()),
+                    false,
+                );
+                return;
+            }
+        };
+        let (mut removed, mut kept) = (0, 0);
+        for (id, w) in worktrees
+            .iter()
+            .filter(|(_, w)| same_folder(&w.repo_root, folder))
+        {
+            let clean = self.worktrees.status(w).is_ok_and(|s| s.is_clean());
+            if !clean || self.live.view(id.as_str()).is_some() {
+                kept += 1;
+                continue;
+            }
+            match self.worktrees.remove(w, false) {
+                Ok(()) => {
+                    removed += 1;
+                    if let Err(e) = self.sessions.delete_worktree(id) {
+                        log_error(format!(
+                            "cannot forget the worktree of {}: {}",
+                            id.as_str(),
+                            e.message()
+                        ));
+                    }
+                }
+                Err(e) => {
+                    kept += 1;
+                    log_error(format!("cannot remove the worktree {}: {e}", w.path));
+                }
+            }
+        }
+        show_launch(&app, gui::cleaned_branches(removed, kept), true);
+        self.refresh(true);
     }
 
     /// While the view is open the changes follow the files on their own.
@@ -312,6 +462,9 @@ impl Screen {
         match answer {
             Ok(files) => {
                 app.set_changes_error("".into());
+                self.dirty
+                    .borrow_mut()
+                    .insert(app.get_selected_session().to_string(), !files.is_empty());
                 if *self.change_data.borrow() == files {
                     return;
                 }
@@ -378,8 +531,90 @@ impl Screen {
         show_launch(&app, note, ok);
     }
 
+    /// The message box: to the session being looked at (reopening it if
+    /// Flowba does not run it), or, over a folder's cards, to a new session
+    /// in that folder.
+    fn write(&self, text: &str) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let selected = app.get_selected_session().to_string();
+        if selected.is_empty() {
+            let folder = PathBuf::from(app.get_compose_folder().as_str());
+            if folder.as_os_str().is_empty() {
+                return;
+            }
+            // The scratch folder: nothing there to keep apart.
+            let scratch = no_project_dir(system_env).is_some_and(|d| d == folder);
+            self.start_session(&folder, !scratch, Some(text));
+        } else if self.live.runs(&selected) {
+            if let Err(e) = self.live.send(&selected, text) {
+                show_launch(
+                    &app,
+                    format!("No se pudo enviar: {}", gui::es_host_error(&e)),
+                    false,
+                );
+            }
+            self.refresh(false);
+        } else {
+            *self.pending_message.borrow_mut() = Some((selected, text.to_string()));
+            self.continue_session(false);
+        }
+    }
+
+    /// Flowba's own naming calls are not sessions. The hook skips them, but
+    /// one installed by an older Flowba does not: forget what it recorded.
+    fn forget_naming_calls(&self, sessions: &mut Vec<Session>, timeline: &mut Timeline) {
+        let dir = self.titles_dir.to_string_lossy();
+        sessions.retain(|s| {
+            if !titles::is_inside(&dir, &s.cwd) {
+                return true;
+            }
+            if let Err(e) = forget_session(&*self.events, &*self.sessions, &*self.attention, &s.id)
+            {
+                log_error(format!(
+                    "cannot forget naming call {}: {}",
+                    s.id.as_str(),
+                    e.message()
+                ));
+            }
+            timeline.forget(&s.id);
+            false
+        });
+    }
+
+    /// What a session that picks no model or effort gets, as Claude Code's
+    /// settings say; re-read only when the file changes.
+    fn show_claude_defaults(&self, app: &AppWindow) {
+        let Some(path) = claude_settings_path(system_env) else {
+            return;
+        };
+        let modified = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let mut cache = self.claude_defaults.borrow_mut();
+        if cache.as_ref().is_some_and(|(at, _)| *at == modified) {
+            return;
+        }
+        let settings = read_settings(&path).ok();
+        let (model, effort) = gui::claude_default_labels(settings.as_ref());
+        app.set_claude_model_label(model.as_str().into());
+        app.set_claude_effort_label(effort.as_str().into());
+        *cache = Some((modified, (model, effort)));
+    }
+
     /// "+" on a project: a new Claude Code session in its folder.
     fn new_session(&self, cwd: &Path) {
+        self.start_session(cwd, true, None);
+    }
+
+    /// `isolate`: may get its own worktree (never for the scratch folder).
+    /// `first`: a message to send at once (written over the folder's cards).
+    fn start_session(&self, cwd: &Path, isolate: bool, first: Option<&str>) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -391,21 +626,42 @@ impl Screen {
             );
             return;
         }
-        match self.live.start(cwd) {
+        let prefs = Preferences::load(&self.prefs_path);
+        let isolate = self.wants_isolation(cwd, isolate, &prefs);
+        match self.live.start(cwd, prefs.session_defaults(), isolate) {
             Ok(key) => {
                 app.set_continue_warning("".into());
                 app.set_delete_warning("".into());
+                app.set_worktree_warning("".into());
                 app.set_show_activity(false);
                 app.set_renaming(false);
-                app.set_selected_session(key.into());
-                show_launch(
-                    &app,
-                    format!(
-                        "Sesión nueva en {}. Escribe tu primer mensaje.",
-                        cwd.display()
+                app.set_selected_session(key.as_str().into());
+                let branch_note = if isolate {
+                    " Cuando empiece a cambiar código, Claude abrirá su propia rama."
+                } else {
+                    ""
+                };
+                let sent = first.map(|text| self.live.send(&key, text));
+                match sent {
+                    Some(Err(e)) => show_launch(
+                        &app,
+                        format!("No se pudo enviar: {}", gui::es_host_error(&e)),
+                        false,
                     ),
-                    true,
-                );
+                    Some(Ok(())) => show_launch(
+                        &app,
+                        format!("Sesión nueva en {}.{branch_note}", cwd.display()),
+                        true,
+                    ),
+                    None => show_launch(
+                        &app,
+                        format!(
+                            "Sesión nueva en {}. Escribe tu primer mensaje.{branch_note}",
+                            cwd.display()
+                        ),
+                        true,
+                    ),
+                }
                 self.refresh(true);
             }
             Err(e) => show_launch(
@@ -414,6 +670,84 @@ impl Screen {
                 false,
             ),
         }
+    }
+
+    /// Whether Claude should move to a branch of its own before changing code:
+    /// the setting is on and `cwd` is in a git repository.
+    fn wants_isolation(&self, cwd: &Path, allowed: bool, prefs: &Preferences) -> bool {
+        allowed && prefs.isolate_sessions() && self.worktrees.repo_root(cwd).is_some()
+    }
+
+    /// "Eliminar rama": stops the session, removes its worktree folder and
+    /// deletes its branch. Asks first when that would lose work.
+    fn remove_worktree(&self, confirmed: bool) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let Ok(id) = SessionId::new(app.get_selected_session().as_str()) else {
+            return;
+        };
+        let worktree = match self.sessions.worktree(&id) {
+            Ok(Some(w)) => w,
+            Ok(None) => return,
+            Err(e) => {
+                show_launch(
+                    &app,
+                    format!("No se pudo leer la rama: {}", e.message()),
+                    false,
+                );
+                return;
+            }
+        };
+        if !confirmed {
+            match self.worktrees.status(&worktree) {
+                Ok(status) if !status.is_clean() => {
+                    app.set_worktree_warning(gui::worktree_warning(&worktree, status).into());
+                    return;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    app.set_worktree_warning(
+                        format!(
+                            "No se pudo revisar la rama {} ({}). ¿Eliminarla igual?",
+                            worktree.branch,
+                            gui::es_worktree_error(&e)
+                        )
+                        .into(),
+                    );
+                    return;
+                }
+            }
+        }
+        app.set_worktree_warning("".into());
+        // Claude must not keep working in a folder that is going away.
+        self.live.stop(id.as_str());
+        match self.worktrees.remove(&worktree, true) {
+            Ok(()) => {
+                if let Err(e) = self.sessions.delete_worktree(&id) {
+                    log_error(format!(
+                        "cannot forget the worktree of {}: {}",
+                        id.as_str(),
+                        e.message()
+                    ));
+                }
+                show_launch(
+                    &app,
+                    format!("Rama {} y su carpeta eliminadas.", worktree.branch),
+                    true,
+                );
+            }
+            Err(e) => show_launch(
+                &app,
+                format!(
+                    "No se pudo eliminar la rama {}: {}",
+                    worktree.branch,
+                    gui::es_worktree_error(&e)
+                ),
+                false,
+            ),
+        }
+        self.refresh(true);
     }
 
     /// "Elegir carpeta…": the system folder dialog, then a new session.
@@ -448,7 +782,8 @@ impl Screen {
             );
             return;
         }
-        self.new_session(&dir);
+        // A scratch folder: nothing there to keep apart.
+        self.start_session(&dir, false, None);
     }
 
     /// "Eliminar": asks first, then forgets the selected session in the
@@ -458,11 +793,19 @@ impl Screen {
             return;
         };
         let selected = app.get_selected_session().to_string();
+        let worktree = SessionId::new(selected.as_str())
+            .ok()
+            .and_then(|id| self.sessions.worktree(&id).ok().flatten());
         if !confirmed {
             let sessions = self.sessions.list().unwrap_or_default();
-            let warning = gui::delete_warning(&sessions, &self.labels.borrow(), &selected);
+            let mut warning = gui::delete_warning(&sessions, &self.labels.borrow(), &selected)
+                .unwrap_or_default();
+            if let Some(w) = &worktree {
+                let status = self.worktrees.status(w).unwrap_or_default();
+                warning.push_str(&gui::delete_branch_note(w, status));
+            }
             app.set_continue_warning("".into());
-            app.set_delete_warning(warning.unwrap_or_default().into());
+            app.set_delete_warning(warning.into());
             return;
         }
         app.set_delete_warning("".into());
@@ -471,6 +814,12 @@ impl Screen {
         };
         // A session Flowba runs must not outlive its deletion.
         self.live.stop(id.as_str());
+        // Nor its branch: nothing in Flowba would point to it anymore.
+        if let Some(w) = &worktree
+            && let Err(e) = self.worktrees.remove(w, true)
+        {
+            log_error(format!("cannot remove the worktree {}: {e}", w.path));
+        }
         match forget_session(&*self.events, &*self.sessions, &*self.attention, &id) {
             Ok(_) => {
                 if let Ok(mut timeline) = self.timeline.lock() {
@@ -506,22 +855,42 @@ impl Screen {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let Ok(timeline) = self.timeline.lock() else {
+        let Ok(mut timeline) = self.timeline.lock() else {
             return;
         };
         let now = self.clock.now_millis();
         let offset = local_offset_secs();
         let mut problems = Vec::new();
 
-        let sessions = self.sessions.list().unwrap_or_else(|e| {
+        let mut sessions = self.sessions.list().unwrap_or_else(|e| {
             problems.push(e.message().to_string());
             Vec::new()
         });
+        self.forget_naming_calls(&mut sessions, &mut timeline);
         self.poll_changes(&app);
         self.keep_changes_fresh(&app);
-        for (local, session) in self.live.pump() {
+        let pumped = self.live.pump();
+        for (local, session) in pumped.named {
             if app.get_selected_session() == local.as_str() {
                 app.set_selected_session(session.as_str().into());
+            }
+        }
+        // Hosted sessions report their plan in their own output too, so it
+        // shows without the hook (the timeline skips calls it already has).
+        for news in pumped.plans {
+            match news {
+                live::PlanNews::NewRequest(session) => {
+                    timeline.new_request(&session);
+                }
+                live::PlanNews::Call {
+                    session,
+                    id,
+                    tool,
+                    input,
+                    response,
+                } => {
+                    timeline.apply_plan_call(&session, Some(&id), &tool, &input, response.as_ref());
+                }
             }
         }
         let labels = gui::session_labels(&sessions, &timeline);
@@ -546,6 +915,11 @@ impl Screen {
             Vec::new()
         });
         let mut cards = build_cards(&sessions, &timeline, &pending, now);
+        let worktrees = self.sessions.worktrees().unwrap_or_else(|e| {
+            problems.push(e.message().to_string());
+            Vec::new()
+        });
+        apply_worktrees(&mut cards, &worktrees);
         self.mark_selected_seen(&app, &mut cards, now);
         gui::sync_attention(
             &self.inbox,
@@ -555,15 +929,28 @@ impl Screen {
         let prefs = Preferences::load(&self.prefs_path);
         self.notify_finished_turns(&app, &prefs, &cards, &timeline);
         self.request_titles(&prefs, &sessions, &timeline);
+        self.show_claude_defaults(&app);
 
-        gui::sync_in_place(
-            &self.sidebar,
-            gui::grouped_rows(
-                &filter_cards(&cards, &app.get_search()),
-                &self.folded.borrow(),
-            ),
-        );
+        let every_folder = gui::folder_rows(&cards);
+        let mut folder = app.get_selected_folder().to_string();
+        let picked = every_folder.iter().find(|f| f.cwd.as_str() == folder);
+        if picked.is_none() && !folder.is_empty() {
+            // Its last session was deleted.
+            folder.clear();
+            app.set_selected_folder("".into());
+        }
+        app.set_folder_title(picked.map(|f| f.title.clone()).unwrap_or_default());
+        app.set_folder_branches(picked.map_or(0, |f| f.branches));
+        let (compose_cwd, compose_title) = gui::compose_folder(&cards, &folder).unwrap_or_default();
+        app.set_compose_folder(compose_cwd.into());
+        app.set_compose_folder_title(compose_title.into());
+        let visible = filter_cards(&cards, &app.get_search());
+        gui::sync_in_place(&self.folders, gui::folder_rows(&visible));
+        let tiles = gui::folder_cards(&visible, &folder);
+        app.set_cards_with_plan(tiles.iter().any(|t| t.plan_total > 0));
+        gui::sync_in_place(&self.sidebar, tiles);
         self.show_detail(&app, &cards, &timeline);
+        self.keep_dirty_fresh(&app);
         let counts = gui::status_counts(&sessions);
         app.set_total_sessions(i32::try_from(sessions.len()).unwrap_or(i32::MAX));
         app.set_count_active(counts.active);
@@ -623,6 +1010,11 @@ impl Screen {
         app.set_detail_headline(card.map(|c| c.headline.clone()).unwrap_or_default().into());
         app.set_detail_title(card.map(|c| c.title.clone()).unwrap_or_default().into());
         app.set_detail_cwd(card.map(|c| c.cwd.clone()).unwrap_or_default().into());
+        app.set_detail_branch(
+            card.and_then(|c| c.branch.clone())
+                .unwrap_or_default()
+                .into(),
+        );
         let count = |n: Option<u32>| i32::try_from(n.unwrap_or(0)).unwrap_or(i32::MAX);
         app.set_detail_edits(count(summary.map(|s| s.files_edited)));
         app.set_detail_commands(count(summary.map(|s| s.commands)));
@@ -649,6 +1041,7 @@ impl Screen {
             return;
         }
         *self.perm_shown.borrow_mut() = prompt.request_id.clone();
+        app.set_permission_expanded(false);
         let cwd = view.cwd.clone();
         let read = |path: &str| {
             let p = Path::new(path);
@@ -676,24 +1069,55 @@ impl Screen {
         let view = self.live.view(selected);
         app.set_live(view.is_some());
         let Some(view) = view else {
+            // The box still writes here: show what it will start with.
+            let defaults = Preferences::load(&self.prefs_path).session_defaults();
+            let options = self
+                .live
+                .idle_options(SessionId::new(selected).ok().as_ref(), defaults);
+            app.set_live_mode(options.mode.as_str().into());
+            app.set_live_model(options.model.as_str().into());
+            app.set_live_effort(options.effort.as_str().into());
             app.set_draft(false);
             app.set_live_busy(false);
             app.set_live_permission("".into());
+            gui::sync_in_place(&self.subagents, Vec::new());
             return;
         };
         app.set_live_busy(view.busy);
+        app.set_live_mode(view.options.mode.as_str().into());
+        app.set_live_model(view.options.model.as_str().into());
+        app.set_live_effort(view.options.effort.as_str().into());
         app.set_live_can_always(
             view.permission
                 .as_ref()
                 .is_some_and(PermissionPrompt::can_allow_always),
         );
         self.show_permission_diff(app, &view);
-        app.set_live_permission(
+        let (short, detail) = view
+            .permission
+            .as_ref()
+            .map(|p| {
+                let input: serde_json::Value = serde_json::from_str(&p.input).unwrap_or_default();
+                let detail = input
+                    .get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .map_or_else(|| p.summary.clone(), str::to_string);
+                (short_prompt(&p.tool, &input), detail)
+            })
+            .unwrap_or_default();
+        app.set_live_permission(short.into());
+        app.set_live_permission_detail(detail.into());
+        app.set_live_permission_agent(
             view.permission
                 .as_ref()
-                .map(|p| p.summary.clone())
+                .and_then(|p| p.subagent.clone())
                 .unwrap_or_default()
                 .into(),
+        );
+        app.set_live_queued(i32::try_from(view.queued_permissions).unwrap_or(i32::MAX));
+        gui::sync_in_place(
+            &self.subagents,
+            view.subagents.iter().map(gui::subagent_row).collect(),
         );
         if !view.text.is_empty() {
             app.set_detail_message(view.text.clone().into());
@@ -743,7 +1167,10 @@ impl Screen {
             return;
         }
         for request in self.titles.borrow_mut().due(sessions, timeline) {
-            let _ = self.title_requests.send(request);
+            if self.title_requests.send(request).is_err() {
+                log_error("title worker is gone; titles will not be generated");
+                return;
+            }
         }
     }
 
@@ -796,17 +1223,84 @@ fn spawn_title_worker(
     std::thread::spawn(move || {
         let generator = ClaudeTitleGenerator::new(work_dir);
         for (id, request) in rx {
-            let _ = generate_and_store(
+            if let Err(e) = generate_and_store(
                 &generator,
                 &*sessions,
                 &id,
                 &request,
                 SystemClock.now_millis(),
-            );
+            ) {
+                log_error(format!("title for session {}: {e}", id.as_str()));
+            }
         }
     });
     tx
 }
+
+/// Flowba's own log file, set once at startup (see [`start_logging`]).
+static APP_LOG: OnceLock<Arc<ErrorLog>> = OnceLock::new();
+
+/// Writes a problem nobody sees on screen to `logs/flowba.log`.
+fn log_error(message: impl AsRef<str>) {
+    if let Some(log) = APP_LOG.get() {
+        log.append(message.as_ref());
+    }
+}
+
+/// Opens the log, records every panic (any thread) with its location and
+/// backtrace, and tells how the previous run ended.
+fn start_logging(logs: &Path) -> PreviousRun {
+    let log = APP_LOG.get_or_init(|| Arc::new(ErrorLog::new(logs.join(APP_LOG_FILE))));
+    let previous_hook = std::panic::take_hook();
+    let hook_log = log.clone();
+    let hook_logs = logs.to_path_buf();
+    std::panic::set_hook(Box::new(move |info| {
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+        let message = panic_message(info.payload());
+        // For the notice on the next start: what and where, in one line.
+        error_log::record_panic(
+            &hook_logs,
+            &error_log::panic_summary(&message, location.as_deref()),
+        );
+        let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+        hook_log.append(&panic_report(
+            std::thread::current().name(),
+            &message,
+            location,
+            Some(&backtrace),
+        ));
+        previous_hook(info);
+    }));
+    let previous = error_log::begin_run(logs);
+    log.append(&format!(
+        "Flowba {} started{}",
+        flowba::VERSION,
+        match &previous {
+            PreviousRun::Clean => String::new(),
+            PreviousRun::Panicked(what) => format!(" (the previous run panicked: {what})"),
+            PreviousRun::Vanished => " (the previous run ended without closing and logged no \
+                 panic: closed from outside, e.g. Task Manager or shutdown, or a native crash)"
+                .to_string(),
+        }
+    ));
+    previous
+}
+
+/// Debug builds only: `FLOWBA_TEST_PANIC=1` panics on the UI thread two
+/// seconds after start, to check the crash log and the banner by hand.
+#[cfg(debug_assertions)]
+fn schedule_test_panic() {
+    if std::env::var_os("FLOWBA_TEST_PANIC").is_some() {
+        Timer::single_shot(Duration::from_secs(2), || {
+            panic!("FLOWBA_TEST_PANIC: deliberate panic to test the crash log")
+        });
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn schedule_test_panic() {}
 
 fn show_launch(app: &AppWindow, note: String, ok: bool) {
     app.set_launch_ok(ok);
@@ -821,12 +1315,29 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let data = data_dir(system_env);
+    // Before anything opens the database: earlier versions kept it in
+    // AppData, where Claude Desktop's sessions write to a private copy.
+    let moved = legacy_data_dir(system_env).map_or(DataMove::NotNeeded, |legacy| {
+        move_legacy_data(&legacy, &data, &db_path(system_env))
+    });
+    let logs = logs_dir(system_env);
+    let previous_run = start_logging(&logs);
+    match &moved {
+        DataMove::NotNeeded => {}
+        DataMove::Moved { from, to } => log_error(format!(
+            "data moved from {} to {} (the old folder stays as a backup)",
+            from.display(),
+            to.display()
+        )),
+        DataMove::Failed(e) => log_error(format!("cannot move the data out of AppData: {e}")),
+    }
     updater::clean_updates(&data);
     let install = std::env::current_exe()
         .map(|exe| install_kind(&exe))
         .unwrap_or(updater::InstallKind::Portable);
 
-    let app = AppWindow::new()?;
+    let app =
+        AppWindow::new().inspect_err(|e| log_error(format!("cannot create the window: {e}")))?;
     let stores = open_stores();
     let title_requests = spawn_title_worker(stores.sessions.clone(), data.join("titles"));
 
@@ -848,11 +1359,12 @@ fn main() -> Result<(), slint::PlatformError> {
         app: app.as_weak(),
         timeline,
         events: stores.events.clone(),
-        sessions: stores.sessions,
+        sessions: stores.sessions.clone(),
         attention: stores.attention,
         clock: SystemClock,
         rows: Rc::new(VecModel::default()),
         sidebar: Rc::new(VecModel::default()),
+        folders: Rc::new(VecModel::default()),
         inbox: Rc::new(VecModel::default()),
         expanded: RefCell::default(),
         labels: RefCell::default(),
@@ -861,21 +1373,35 @@ fn main() -> Result<(), slint::PlatformError> {
         hook: HookSetup::from_env(system_env),
         hook_detail: RefCell::default(),
         updates: UpdateFlow::start(Arc::new(GitHubReleases::default()), install.clone(), &data),
-        live: live::LiveSessions::new(Arc::new(ClaudeHost)),
+        live: live::LiveSessions::new(
+            Arc::new(ClaudeHost::with_log(Arc::new(ErrorLog::new(
+                logs.join(CLAUDE_LOG_FILE),
+            )))),
+            stores.sessions.clone(),
+        ),
         prefs_path: data.join(PREFERENCES_FILE),
+        titles_dir: data.join("titles"),
         finishes: RefCell::default(),
         changes: Arc::new(GitChanges),
+        worktrees: Arc::new(GitWorktrees),
         changes_rx: RefCell::default(),
         change_data: RefCell::default(),
         perm_lines: Rc::new(VecModel::default()),
+        subagents: Rc::new(VecModel::default()),
         perm_shown: RefCell::default(),
         change_path: RefCell::default(),
         changes_at: Cell::new(None),
         change_files: Rc::new(VecModel::default()),
         change_lines: Rc::new(VecModel::default()),
-        folded: RefCell::default(),
-        titles: RefCell::new(TitleRefresher::new(SystemClock.now_millis())),
+        dirty_rx: RefCell::default(),
+        dirty_at: Cell::new(None),
+        dirty: RefCell::default(),
+        titles: RefCell::new(TitleRefresher::new(
+            SystemClock.now_millis() - STARTUP_LOOKBACK_MS,
+        )),
         title_requests,
+        pending_message: RefCell::default(),
+        claude_defaults: RefCell::default(),
     });
     app.set_version(flowba::VERSION.into());
     app.set_check_updates(screen.updates.checks_enabled());
@@ -892,10 +1418,16 @@ fn main() -> Result<(), slint::PlatformError> {
         .hook
         .as_ref()
         .is_some_and(|h| matches!(h.state(), Ok(HookState::Outdated)));
-    if outdated && install.updates_in_place() {
+    // Same after the data moved: the registered hook still writes to the
+    // old folder.
+    let data_moved = matches!(moved, DataMove::Moved { .. });
+    if outdated && (install.updates_in_place() || data_moved) {
         screen.connect_hook();
     }
     screen.refresh_hook();
+    if let Some((note, good)) = gui::es_data_move(&moved) {
+        show_launch(&app, note, good);
+    }
 
     app.on_install_update({
         let screen = screen.clone();
@@ -915,20 +1447,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     app.on_send_message({
         let screen = screen.clone();
-        move |text| {
-            let Some(app) = screen.app.upgrade() else {
-                return;
-            };
-            let selected = app.get_selected_session();
-            if let Err(e) = screen.live.send(selected.as_str(), text.trim()) {
-                show_launch(
-                    &app,
-                    format!("No se pudo enviar: {}", gui::es_host_error(&e)),
-                    false,
-                );
-            }
-            screen.refresh(false);
-        }
+        move |text| screen.write(text.as_str())
     });
     app.on_answer_permission({
         let screen = screen.clone();
@@ -951,10 +1470,72 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             // Answered here: the item in the inbox is settled, whatever the
             // answer (a denial leaves no later event to clear it).
-            if let Ok(id) = SessionId::new(selected.as_str()) {
-                let _ = screen
+            if let Ok(id) = SessionId::new(selected.as_str())
+                && let Err(e) = screen
                     .attention
-                    .resolve_session(&id, screen.clock.now_millis());
+                    .resolve_session(&id, screen.clock.now_millis())
+            {
+                log_error(format!(
+                    "cannot settle the inbox of {}: {}",
+                    id.as_str(),
+                    e.message()
+                ));
+            }
+            screen.refresh(false);
+        }
+    });
+    app.set_isolate_sessions(Preferences::load(&screen.prefs_path).isolate_sessions());
+    app.on_set_isolate_sessions({
+        let screen = screen.clone();
+        move |on| {
+            let mut prefs = Preferences::load(&screen.prefs_path);
+            prefs.set_isolate_sessions(on);
+            if let Err(e) = prefs.save() {
+                log_error(format!("cannot save preferences: {e}"));
+            }
+            if let Some(app) = screen.app.upgrade() {
+                app.set_isolate_sessions(on);
+            }
+        }
+    });
+    app.on_remove_worktree({
+        let screen = screen.clone();
+        move |confirmed| screen.remove_worktree(confirmed)
+    });
+    app.on_set_live_option({
+        let screen = screen.clone();
+        move |kind, value| {
+            let Some(app) = screen.app.upgrade() else {
+                return;
+            };
+            let Some(kind) = live::OptionKind::parse(kind.as_str()) else {
+                return;
+            };
+            let selected = app.get_selected_session().to_string();
+            let changed = if screen.live.runs(&selected) {
+                screen.live.set_option(&selected, kind, value.as_str())
+            } else {
+                // Not running (or not started): for when it starts.
+                let defaults = Preferences::load(&screen.prefs_path).session_defaults();
+                let session = SessionId::new(selected).ok();
+                screen
+                    .live
+                    .set_idle_option(session.as_ref(), defaults, kind, value.as_str())
+            };
+            match changed {
+                // The last choice becomes the default for new sessions.
+                Ok(options) => {
+                    let mut prefs = Preferences::load(&screen.prefs_path);
+                    prefs.set_session_defaults(&options);
+                    if let Err(e) = prefs.save() {
+                        log_error(format!("cannot save the session defaults: {e}"));
+                    }
+                }
+                Err(e) => show_launch(
+                    &app,
+                    format!("No se pudo cambiar la opción: {}", gui::es_host_error(&e)),
+                    false,
+                ),
             }
             screen.refresh(false);
         }
@@ -981,12 +1562,15 @@ fn main() -> Result<(), slint::PlatformError> {
             let title = title.trim();
             if let (Ok(id), false) = (SessionId::new(session_id.as_str()), title.is_empty()) {
                 let title: String = title.chars().take(TITLE_MAX_CHARS).collect();
-                let _ = screen.sessions.set_title(
+                if let Err(e) = screen.sessions.set_title(
                     &id,
                     &title,
                     TitleSource::User,
                     screen.clock.now_millis(),
-                );
+                ) {
+                    log_error(format!("cannot rename {}: {}", id.as_str(), e.message()));
+                    *screen.note.borrow_mut() = format!("no se pudo renombrar: {}", e.message());
+                }
             }
             screen.refresh(true);
         }
@@ -1057,9 +1641,11 @@ fn main() -> Result<(), slint::PlatformError> {
 
     app.set_timeline(ModelRc::from(screen.rows.clone()));
     app.set_sidebar(ModelRc::from(screen.sidebar.clone()));
+    app.set_folders(ModelRc::from(screen.folders.clone()));
     app.set_change_files(ModelRc::from(screen.change_files.clone()));
     app.set_change_lines(ModelRc::from(screen.change_lines.clone()));
     app.set_perm_lines(ModelRc::from(screen.perm_lines.clone()));
+    app.set_subagents(ModelRc::from(screen.subagents.clone()));
     app.set_attention(ModelRc::from(screen.inbox.clone()));
     screen.refresh(true);
 
@@ -1115,7 +1701,14 @@ fn main() -> Result<(), slint::PlatformError> {
 
     app.on_continue_session({
         let screen = screen.clone();
-        move |force| screen.continue_session(force)
+        move |force| {
+            // "Continuar" by itself carries no message; "Continuar igual"
+            // keeps the one that was written.
+            if !force {
+                screen.pending_message.borrow_mut().take();
+            }
+            screen.continue_session(force)
+        }
     });
     app.on_open_changes({
         let screen = screen.clone();
@@ -1156,18 +1749,9 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    app.on_toggle_group({
+    app.on_clean_branches({
         let screen = screen.clone();
-        move |cwd| {
-            {
-                let mut folded = screen.folded.borrow_mut();
-                let key = cwd.to_string();
-                if !folded.remove(&key) {
-                    folded.insert(key);
-                }
-            }
-            screen.refresh(false);
-        }
+        move |folder| screen.clean_branches(folder.as_str())
     });
 
     app.on_toggle_event({
@@ -1204,8 +1788,38 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
+    app.set_crashed(previous_run.crashed());
+    app.set_crash_detail(gui::es_crash_detail(&previous_run).into());
+    app.on_open_error_log({
+        let screen = screen.clone();
+        let file = logs.join(APP_LOG_FILE);
+        move || {
+            let opened = if file.is_file() {
+                desktop::open_file(&file)
+            } else {
+                desktop::open_folder(file.parent().unwrap_or(Path::new(".")))
+            };
+            if let (Err(e), Some(app)) = (opened, screen.app.upgrade()) {
+                show_launch(
+                    &app,
+                    format!(
+                        "No se pudo abrir el registro: {}",
+                        gui::es_desktop_error(&e)
+                    ),
+                    false,
+                );
+            }
+        }
+    });
+    schedule_test_panic();
+
     let result = app.run();
+    if let Err(e) = &result {
+        log_error(format!("the window stopped with an error: {e}"));
+    }
     // Close the Claude Code processes Flowba started.
     screen.live.stop_all();
+    error_log::end_run(&logs);
+    log_error("Flowba closed");
     result
 }
