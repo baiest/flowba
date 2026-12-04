@@ -56,13 +56,14 @@ impl Preferences {
             .unwrap_or(true)
     }
 
-    /// Let Claude Code write session names (headless `claude -p`); off unless
-    /// turned on, because it uses the person's own Claude quota.
+    /// Let Claude Code write session names (headless `claude -p`, small
+    /// model); on unless turned off: a cut first prompt does not say what a
+    /// session is about.
     pub fn generate_titles(&self) -> bool {
         self.doc
             .get(GENERATE_TITLES)
             .and_then(Value::as_bool)
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
     pub fn set_generate_titles(&mut self, on: bool) {

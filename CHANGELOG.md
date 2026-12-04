@@ -42,6 +42,11 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   work as before.
 
 ### Changed
+- **Session names say what the session is about.** Claude names each session
+  like a task ("Reducir tiempos del pipeline y release") instead of showing the
+  first message cut at 60 characters. It is now on by default (turn it off in
+  **Ajustes**), takes a second look at the third message, and on startup also
+  names sessions used in the last day.
 - `hook.log` entries use a readable local timestamp instead of milliseconds.
 - **Permission requests wait in line.** A second request no longer replaces
   the first (which then never got an answer and left the session stuck); the

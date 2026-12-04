@@ -1,7 +1,7 @@
 //! Session names that explain themselves and stay current.
 //!
 //! The title a person typed always wins, then the one Claude Code sends, then
-//! one Flowba generates (opt-in), then the first prompt. This module decides
+//! one Flowba generates (on unless turned off), then the first prompt. This module decides
 //! *when* a generated name is worth asking for; the port [`TitleGenerator`]
 //! says *how* (see `infrastructure::claude_titles`).
 
@@ -12,8 +12,14 @@ use super::normalize::truncate;
 use super::timeline::{EntryKind, Timeline};
 use crate::domain::{Millis, Session, SessionId, SessionStatus, TitleSource};
 
-/// A generated name is refreshed after this many new prompts.
+/// A session is named after its first turn and named again at this prompt:
+/// the first message often says little ("hola", "mira esto").
+pub const SECOND_LOOK_AT_TURN: usize = 3;
+/// After that, a generated name is refreshed after this many new prompts.
 pub const REFRESH_EVERY_TURNS: usize = 10;
+/// On startup, sessions whose last turn ended this recently are named too,
+/// so the ones in use get a useful name; older history is left as it is.
+pub const STARTUP_LOOKBACK_MS: Millis = 24 * 60 * 60 * 1000;
 pub const TITLE_MAX_CHARS: usize = 60;
 const RECENT_PROMPTS: usize = 3;
 const PROMPT_MAX_CHARS: usize = 300;
@@ -72,9 +78,13 @@ pub fn clean_title(raw: &str) -> Option<String> {
 /// follows the language of the conversation.
 pub fn title_prompt(request: &TitleRequest) -> String {
     let mut text = String::from(
-        "Escribe un título de 3 a 6 palabras que diga de qué trata esta sesión de \
-         programación, en el idioma de la conversación. Responde solo con el título, \
-         sin comillas ni punto final.\n\n",
+        "Pon nombre a esta sesión de programación como lo pondrías en una lista de \
+         tareas, para reconocerla de un vistazo entre muchas: verbo + qué concreto, \
+         de 2 a 6 palabras, en el idioma de la conversación. Por ejemplo: \
+         \"Arreglar timeout del login\", \"Selector de modelo en el compositor\", \
+         \"Revisar costes del pipeline de CI\". Nombra la tarea real, no la pregunta; \
+         nada genérico como \"sesión\", \"ayuda\", \"consulta\" ni el nombre del \
+         proyecto. Responde solo con el nombre, sin comillas ni punto final.\n\n",
     );
     text.push_str(&format!("Primer mensaje: {}\n", request.first_prompt));
     for prompt in &request.recent_prompts {
@@ -111,8 +121,9 @@ impl TitleRefresher {
 
     /// Requests to make now. Never for a session whose turn is running, nor
     /// over a name the person typed or Claude Code supplied. A session is asked
-    /// about after its first finished turn and again every
-    /// [`REFRESH_EVERY_TURNS`] prompts; a failed attempt is not retried sooner.
+    /// about after its first finished turn, again at [`SECOND_LOOK_AT_TURN`]
+    /// prompts and then every [`REFRESH_EVERY_TURNS`]; a failed attempt is not
+    /// retried sooner.
     pub fn due(
         &mut self,
         sessions: &[Session],
@@ -134,6 +145,7 @@ impl TitleRefresher {
             let turns = prompts.len();
             let due = match self.asked_at.get(&session.id) {
                 None => true,
+                Some(&before) if before < SECOND_LOOK_AT_TURN => turns >= SECOND_LOOK_AT_TURN,
                 Some(&before) => turns >= before + REFRESH_EVERY_TURNS,
             };
             let Some(first) = prompts.first() else {
