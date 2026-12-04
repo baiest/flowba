@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 
 ## [Unreleased]
 
+## [0.0.1-beta.4] - 2026-12-03
+
 ### Added
 - **One card per session** replaces the project-grouped list. Each card shows
   the session's name, project, how long ago, and one line: what it needs from
