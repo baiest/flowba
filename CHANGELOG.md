@@ -59,6 +59,11 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 - In a session the writing box and permission buttons sit at the bottom and
   the activity (hidden by default) reads oldest first.
 
+### Fixed
+- Finding `claude` no longer depends on the shell's `PATH`: an app opened from
+  Finder or the Start menu also looks in `~/.local/bin`, `~/.claude/local`,
+  Homebrew and a few other usual places.
+
 ### Changed
 - The per-project **+** is now **Nueva sesión aquí** in the session header.
 - Errors in code are typed and in English; the interface translates them.

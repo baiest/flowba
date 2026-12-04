@@ -9,7 +9,7 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use super::claude_stream::{interrupt_line, parse_line, permission_line, user_message_line};
-use super::terminal::find_program;
+use super::terminal::{claude_search_path, find_program};
 use crate::application::ports::{AgentControl, AgentHandle, AgentHost, HostError};
 use crate::domain::{AgentEvent, PermissionAnswer, SessionId};
 
@@ -20,7 +20,7 @@ pub struct ClaudeHost;
 
 impl AgentHost for ClaudeHost {
     fn start(&self, cwd: &Path, resume: Option<&SessionId>) -> Result<AgentHandle, HostError> {
-        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = claude_search_path();
         let pathext = cfg!(windows)
             .then(|| std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into()));
         let claude =
