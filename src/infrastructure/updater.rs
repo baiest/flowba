@@ -10,6 +10,7 @@
 //!   the app offers the download page instead.
 
 use std::ffi::OsString;
+use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -113,20 +114,44 @@ pub fn clean_updates(data_dir: &Path) {
     let _ = std::fs::remove_dir_all(updates_dir(data_dir));
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartUpdateError {
+    /// This copy was not installed with the installer, so it cannot update in place.
+    NotInstalled,
+    /// The downloaded installer has no containing folder.
+    BadDownloadPath,
+    /// Copying the updater next to the installer failed.
+    Prepare(String),
+    /// Starting the updater process failed.
+    Spawn(String),
+}
+
+impl fmt::Display for StartUpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotInstalled => f.write_str("this copy was not installed with the installer"),
+            Self::BadDownloadPath => f.write_str("invalid download folder"),
+            Self::Prepare(e) => write!(f, "could not prepare the update: {e}"),
+            Self::Spawn(e) => write!(f, "could not start the update: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for StartUpdateError {}
+
 /// Starts the updater for `installer`. The caller must quit right after.
-pub fn start_update(installer: &Path, kind: &InstallKind) -> Result<(), String> {
-    let target = kind
-        .target()
-        .ok_or("esta copia de Flowba no se instaló con el instalador")?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = installer.parent().ok_or("carpeta de descarga no válida")?;
+pub fn start_update(installer: &Path, kind: &InstallKind) -> Result<(), StartUpdateError> {
+    let target = kind.target().ok_or(StartUpdateError::NotInstalled)?;
+    let exe = std::env::current_exe().map_err(|e| StartUpdateError::Prepare(e.to_string()))?;
+    let dir = installer
+        .parent()
+        .ok_or(StartUpdateError::BadDownloadPath)?;
     let updater = dir.join(if cfg!(windows) {
         "flowba-updater.exe"
     } else {
         "flowba-updater"
     });
-    std::fs::copy(&exe, &updater)
-        .map_err(|e| format!("no se pudo preparar la actualización: {e}"))?;
+    std::fs::copy(&exe, &updater).map_err(|e| StartUpdateError::Prepare(e.to_string()))?;
     let args = UpdaterArgs {
         installer: installer.to_path_buf(),
         wait_for: exe,
@@ -137,7 +162,7 @@ pub fn start_update(installer: &Path, kind: &InstallKind) -> Result<(), String> 
         .current_dir(dir)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("no se pudo iniciar la actualización: {e}"))
+        .map_err(|e| StartUpdateError::Spawn(e.to_string()))
 }
 
 /// Entry point of the updater process. Always tries to reopen Flowba, new or
@@ -215,7 +240,7 @@ fn run_checked(cmd: &mut Command) -> Result<(), String> {
     if status.success() {
         Ok(())
     } else {
-        Err(format!("{cmd:?} terminó con {status}"))
+        Err(format!("{cmd:?} exited with {status}"))
     }
 }
 
@@ -233,8 +258,8 @@ fn apply(args: &UpdaterArgs) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 fn apply(args: &UpdaterArgs) -> Result<(), String> {
     let bundle = &args.target;
-    let parent = bundle.parent().ok_or("ruta de la app no válida")?;
-    let name = bundle.file_name().ok_or("ruta de la app no válida")?;
+    let parent = bundle.parent().ok_or("invalid app path")?;
+    let name = bundle.file_name().ok_or("invalid app path")?;
     let mount = args.installer.with_extension("mnt");
     let staged = parent.join(format!("{}.new", name.to_string_lossy()));
     let old = parent.join(format!("{}.old", name.to_string_lossy()));
@@ -265,10 +290,10 @@ fn apply(args: &UpdaterArgs) -> Result<(), String> {
     copied?;
 
     let _ = std::fs::remove_dir_all(&old);
-    std::fs::rename(bundle, &old).map_err(|e| format!("no se pudo mover la app: {e}"))?;
+    std::fs::rename(bundle, &old).map_err(|e| format!("could not move the app aside: {e}"))?;
     if let Err(e) = std::fs::rename(&staged, bundle) {
         let _ = std::fs::rename(&old, bundle);
-        return Err(format!("no se pudo instalar la app nueva: {e}"));
+        return Err(format!("could not install the new app: {e}"));
     }
     let _ = std::fs::remove_dir_all(&old);
     let _ = Command::new("xattr")
@@ -280,7 +305,7 @@ fn apply(args: &UpdaterArgs) -> Result<(), String> {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn apply(_args: &UpdaterArgs) -> Result<(), String> {
-    Err("actualizar no está soportado en este sistema".into())
+    Err("updating is not supported on this system".into())
 }
 
 #[cfg(windows)]

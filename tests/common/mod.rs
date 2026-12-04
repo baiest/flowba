@@ -144,6 +144,20 @@ pub fn stop(session: &str) -> String {
     with(base(session, "Stop"), json!({ "stop_hook_active": false }))
 }
 
+pub fn stop_with_message(session: &str, message: &str) -> String {
+    with(
+        base(session, "Stop"),
+        json!({ "stop_hook_active": false, "last_assistant_message": message }),
+    )
+}
+
+pub fn prompt_titled(session: &str, text: &str, title: &str) -> String {
+    with(
+        base(session, "UserPromptSubmit"),
+        json!({ "prompt": text, "session_title": title }),
+    )
+}
+
 pub fn prompt(session: &str, text: &str) -> String {
     with(base(session, "UserPromptSubmit"), json!({ "prompt": text }))
 }

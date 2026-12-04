@@ -2,6 +2,7 @@
 //! only when it matches the release's `SHA256SUMS.txt`. Where releases come
 //! from is a port, so tests (and another host later) can stand in for GitHub.
 
+use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -66,17 +67,57 @@ impl Platform {
     }
 }
 
+/// Why looking for, downloading or verifying an update failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateError {
+    /// GitHub could not be reached, or the transfer broke.
+    Network(String),
+    /// The answer was not what the API documents.
+    InvalidResponse(String),
+    /// GitHub answered with an error message (rate limit...).
+    Api(String),
+    /// The release has no installer for this system.
+    NoInstaller,
+    /// The release does not publish `SHA256SUMS.txt`.
+    NoChecksums,
+    /// `SHA256SUMS.txt` does not list the installer.
+    NotInChecksums,
+    /// The download does not match its checksum; it was deleted.
+    ChecksumMismatch,
+    /// Reading or writing a local file failed.
+    Io(String),
+}
+
+impl fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Network(e) => write!(f, "could not reach GitHub: {e}"),
+            Self::InvalidResponse(e) => write!(f, "invalid response: {e}"),
+            Self::Api(message) => write!(f, "GitHub: {message}"),
+            Self::NoInstaller => f.write_str("this release has no installer for this system"),
+            Self::NoChecksums => f.write_str("this release does not publish its checksums"),
+            Self::NotInChecksums => f.write_str("the installer is not listed in the checksums"),
+            Self::ChecksumMismatch => {
+                f.write_str("the installer does not match its checksum; it was not installed")
+            }
+            Self::Io(e) => write!(f, "file error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for UpdateError {}
+
 pub trait UpdateSource: Send + Sync {
     /// Recent releases, any order.
-    fn releases(&self) -> Result<Vec<ReleaseInfo>, String>;
-    fn text(&self, url: &str) -> Result<String, String>;
+    fn releases(&self) -> Result<Vec<ReleaseInfo>, UpdateError>;
+    fn text(&self, url: &str) -> Result<String, UpdateError>;
     /// Writes the body of `url` to `dest`; `progress(done, total)`.
     fn download(
         &self,
         url: &str,
         dest: &Path,
         progress: &mut dyn FnMut(u64, Option<u64>),
-    ) -> Result<(), String>;
+    ) -> Result<(), UpdateError>;
 }
 
 fn version_of(tag: &str) -> Option<Version> {
@@ -113,12 +154,13 @@ pub fn expected_sha256(sums: &str, file: &str) -> Option<String> {
     })
 }
 
-pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+pub fn sha256_file(path: &Path) -> Result<String, UpdateError> {
+    let io = |e: std::io::Error| UpdateError::Io(e.to_string());
+    let mut file = std::fs::File::open(path).map_err(io)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        let n = file.read(&mut buf).map_err(io)?;
         if n == 0 {
             break;
         }
@@ -138,19 +180,13 @@ pub fn fetch_verified(
     update: &Update,
     dir: &Path,
     progress: &mut dyn FnMut(u64, Option<u64>),
-) -> Result<PathBuf, String> {
-    let installer = update
-        .installer
-        .as_ref()
-        .ok_or("esta versión no tiene instalador para tu sistema")?;
-    let checksums = update
-        .checksums
-        .as_ref()
-        .ok_or("esta versión no publica sus sumas de verificación")?;
+) -> Result<PathBuf, UpdateError> {
+    let installer = update.installer.as_ref().ok_or(UpdateError::NoInstaller)?;
+    let checksums = update.checksums.as_ref().ok_or(UpdateError::NoChecksums)?;
     let expected = expected_sha256(&source.text(&checksums.url)?, &installer.name)
-        .ok_or("el instalador no aparece en las sumas de verificación")?;
+        .ok_or(UpdateError::NotInChecksums)?;
 
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| UpdateError::Io(e.to_string()))?;
     let dest = dir.join(&installer.name);
     let fetched = source.download(&installer.url, &dest, progress);
     let actual = fetched.and_then(|()| sha256_file(&dest));
@@ -158,7 +194,7 @@ pub fn fetch_verified(
         Ok(actual) if actual == expected => Ok(dest),
         Ok(_) => {
             let _ = std::fs::remove_file(&dest);
-            Err("la suma de verificación del instalador no coincide; no se instaló".into())
+            Err(UpdateError::ChecksumMismatch)
         }
         Err(e) => {
             let _ = std::fs::remove_file(&dest);

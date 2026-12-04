@@ -5,33 +5,49 @@
 //! source (poller) to the observers, and hands projections to Slint.
 
 mod gui;
+mod live;
 mod updates;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Local;
+use flowba::application::changes::{ChangeSource, ChangesResult, FileChange, proposed_change};
 use flowba::application::forget::forget_session;
+use flowba::application::live::PermissionPrompt;
 use flowba::application::observer::EventBus;
 use flowba::application::observers::TimelineFeed;
+use flowba::application::overview::{
+    Activity, FinishNotifier, Need, SessionCard, build_cards, filter_cards, summarize_latest_turn,
+};
 use flowba::application::poller::StorePoller;
 use flowba::application::ports::{AttentionStore, Clock, EventStore, SessionStore};
 use flowba::application::timeline::Timeline;
-use flowba::domain::{AttentionId, AttentionItem, SessionId};
+use flowba::application::titles::{
+    TITLE_MAX_CHARS, TitleRefresher, TitleRequest, generate_and_store,
+};
+use flowba::domain::{
+    AttentionId, AttentionItem, PermissionAnswer, Session, SessionId, TitleSource,
+};
+use flowba::infrastructure::claude_host::ClaudeHost;
+use flowba::infrastructure::claude_titles::ClaudeTitleGenerator;
 use flowba::infrastructure::clock::SystemClock;
 use flowba::infrastructure::desktop;
+use flowba::infrastructure::git_changes::GitChanges;
 use flowba::infrastructure::github_releases::GitHubReleases;
 use flowba::infrastructure::hook_setup::{HookSetup, HookState, shipped_hook};
 use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
 };
 use flowba::infrastructure::paths::{data_dir, db_path, no_project_dir, system_env};
+use flowba::infrastructure::preferences::{PREFERENCES_FILE, Preferences};
 use flowba::infrastructure::sqlite::SqliteStore;
-use flowba::infrastructure::terminal::{self, ClaudeLaunch};
+use flowba::infrastructure::terminal;
 use flowba::infrastructure::updater::{self, UpdaterArgs, install_kind};
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::window::UserAttentionType;
@@ -40,7 +56,12 @@ use updates::UpdateFlow;
 
 use gui::Filter;
 
-slint::include_modules!();
+// Generated from ui/app.slint: the complexity lint is for our own code.
+#[allow(clippy::cognitive_complexity)]
+mod ui {
+    slint::include_modules!();
+}
+use ui::*;
 
 /// Events replayed into the timeline on startup.
 const HISTORY_EVENTS: usize = 2000;
@@ -85,6 +106,9 @@ fn local_offset_secs() -> i32 {
 }
 
 /// UI state that lives on the Slint thread.
+/// How often the open Cambios view re-reads `git diff`.
+const CHANGES_EVERY: Duration = Duration::from_secs(2);
+
 struct Screen {
     app: slint::Weak<AppWindow>,
     timeline: Arc<Mutex<Timeline>>,
@@ -105,6 +129,27 @@ struct Screen {
     /// Result of the last connect/disconnect, shown under the banner.
     hook_detail: RefCell<String>,
     updates: UpdateFlow,
+    live: live::LiveSessions,
+    prefs_path: PathBuf,
+    finishes: RefCell<FinishNotifier>,
+    changes: Arc<dyn ChangeSource>,
+    /// The answer of the running `git diff`, if any.
+    changes_rx: RefCell<Option<Receiver<ChangesResult>>>,
+    change_data: RefCell<Vec<FileChange>>,
+    /// The diff of the change a permission asks for, and whose it is.
+    perm_lines: Rc<VecModel<DiffRow>>,
+    perm_shown: RefCell<String>,
+    /// The file whose diff is shown, so a refresh keeps it.
+    change_path: RefCell<String>,
+    /// When `git diff` last started; the open view re-asks every few seconds.
+    changes_at: Cell<Option<std::time::Instant>>,
+    change_files: Rc<VecModel<ChangeFile>>,
+    change_lines: Rc<VecModel<DiffRow>>,
+    /// Folders folded in the sidebar (by working directory).
+    folded: RefCell<HashSet<String>>,
+    titles: RefCell<TitleRefresher>,
+    /// Requests for the thread that asks Claude Code for session names.
+    title_requests: Sender<(SessionId, TitleRequest)>,
 }
 
 impl Screen {
@@ -122,7 +167,7 @@ impl Screen {
                 Ok(HookState::Connected) => ("connected", None),
                 Ok(HookState::NotConnected) => ("missing", None),
                 Ok(HookState::Outdated) => ("outdated", None),
-                Err(e) => ("error", Some(e)),
+                Err(e) => ("error", Some(gui::es_hook_error(&e))),
             },
         };
         if state == "connected" {
@@ -136,8 +181,11 @@ impl Screen {
     fn connect_hook(&self) {
         let now = self.clock.now_millis();
         let result = match (&self.hook, shipped_hook()) {
-            (Some(hook), Some(source)) => hook.connect(&source, now).map(|_| ()),
-            _ => Err("no se encontró la carpeta de usuario o el ejecutable".into()),
+            (Some(hook), Some(source)) => hook
+                .connect(&source, now)
+                .map(|_| ())
+                .map_err(|e| gui::es_hook_error(&e)),
+            _ => Err("no se encontró la carpeta de usuario o el ejecutable".to_string()),
         };
         *self.hook_detail.borrow_mut() = match result {
             Ok(()) => String::new(),
@@ -173,6 +221,155 @@ impl Screen {
             return;
         }
         app.set_continue_warning("".into());
+        let selected = app.get_selected_session().to_string();
+        let Ok(id) = SessionId::new(selected) else {
+            return;
+        };
+        match self.live.resume(&target.cwd, &id) {
+            Ok(()) => {
+                app.set_show_activity(false);
+                show_launch(&app, "Sesión reabierta. Escribe tu mensaje.".into(), true);
+                self.refresh(true);
+            }
+            Err(e) => show_launch(
+                &app,
+                format!("No se pudo abrir Claude Code: {}", gui::es_host_error(&e)),
+                false,
+            ),
+        }
+    }
+
+    /// "Cambios": shows the view and asks git for what differs in the
+    /// session's folder.
+    fn open_changes(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        self.change_data.borrow_mut().clear();
+        self.change_path.borrow_mut().clear();
+        self.change_files.set_vec(Vec::new());
+        self.change_lines.set_vec(Vec::new());
+        app.set_changes_error("".into());
+        app.set_changes_loading(true);
+        app.set_changes_open(true);
+        self.ask_git(&app);
+    }
+
+    /// Starts `git diff` on its own thread; `poll_changes` picks the answer up.
+    fn ask_git(&self, app: &AppWindow) {
+        if self.changes_rx.borrow().is_some() {
+            return;
+        }
+        let selected = app.get_selected_session().to_string();
+        let cwd = match self.live.view(&selected) {
+            Some(view) => Some(view.cwd),
+            None => self
+                .sessions
+                .list()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|s| s.id.as_str() == selected)
+                .map(|s| PathBuf::from(s.cwd)),
+        };
+        let Some(cwd) = cwd else {
+            return;
+        };
+        app.set_changes_folder(cwd.display().to_string().into());
+        self.changes_at.set(Some(std::time::Instant::now()));
+        let source = self.changes.clone();
+        let (tx, rx) = channel();
+        *self.changes_rx.borrow_mut() = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(source.changes(&cwd));
+        });
+    }
+
+    /// While the view is open the changes follow the files on their own.
+    fn keep_changes_fresh(&self, app: &AppWindow) {
+        if !app.get_changes_open() {
+            return;
+        }
+        let due = self
+            .changes_at
+            .get()
+            .is_none_or(|at| at.elapsed() >= CHANGES_EVERY);
+        if due {
+            self.ask_git(app);
+        }
+    }
+
+    fn poll_changes(&self, app: &AppWindow) {
+        let answer = self
+            .changes_rx
+            .borrow()
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok());
+        let Some(answer) = answer else {
+            return;
+        };
+        *self.changes_rx.borrow_mut() = None;
+        app.set_changes_loading(false);
+        match answer {
+            Ok(files) => {
+                app.set_changes_error("".into());
+                if *self.change_data.borrow() == files {
+                    return;
+                }
+                self.change_files.set_vec(gui::change_files(&files));
+                let (added, removed) = gui::change_totals(&files);
+                app.set_changes_added(added);
+                app.set_changes_removed(removed);
+                let path = self.change_path.borrow().clone();
+                let keep = files.iter().position(|f| f.path == path);
+                // The open file is untouched: leave its lines (and scroll) alone.
+                let same_file = keep.is_some_and(|i| {
+                    self.change_data.borrow().iter().find(|f| f.path == path) == files.get(i)
+                });
+                *self.change_data.borrow_mut() = files;
+                match keep {
+                    Some(i) if same_file => {
+                        app.set_change_selected(i32::try_from(i).unwrap_or(0));
+                    }
+                    _ => self.select_change(keep.map_or(0, |i| i32::try_from(i).unwrap_or(0))),
+                }
+            }
+            Err(e) => {
+                self.change_data.borrow_mut().clear();
+                self.change_files.set_vec(Vec::new());
+                self.change_lines.set_vec(Vec::new());
+                app.set_changes_error(gui::es_changes_error(&e).into());
+            }
+        }
+    }
+
+    fn select_change(&self, index: i32) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        app.set_change_selected(index);
+        let data = self.change_data.borrow();
+        let Some(file) = usize::try_from(index).ok().and_then(|i| data.get(i)) else {
+            self.change_lines.set_vec(Vec::new());
+            app.set_change_note("".into());
+            return;
+        };
+        *self.change_path.borrow_mut() = file.path.clone();
+        let (rows, note) = gui::diff_rows(file);
+        app.set_change_width(gui::diff_width(&rows));
+        self.change_lines.set_vec(rows);
+        app.set_change_note(note.into());
+    }
+
+    /// "Abrir en terminal": the old way, a terminal window on the session.
+    fn open_in_terminal(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let sessions = self.sessions.list().unwrap_or_default();
+        let Some(target) = gui::continue_target(&sessions, &app.get_selected_session()) else {
+            show_launch(&app, "La sesión seleccionada ya no existe.".into(), false);
+            return;
+        };
         let (note, ok) = gui::launch_note(
             &target.cwd,
             &target.launch,
@@ -186,9 +383,37 @@ impl Screen {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let launch = ClaudeLaunch::New;
-        let (note, ok) = gui::launch_note(cwd, &launch, terminal::open_claude(cwd, &launch));
-        show_launch(&app, note, ok);
+        if !cwd.is_dir() {
+            show_launch(
+                &app,
+                format!("La carpeta ya no existe: {}", cwd.display()),
+                false,
+            );
+            return;
+        }
+        match self.live.start(cwd) {
+            Ok(key) => {
+                app.set_continue_warning("".into());
+                app.set_delete_warning("".into());
+                app.set_show_activity(false);
+                app.set_renaming(false);
+                app.set_selected_session(key.into());
+                show_launch(
+                    &app,
+                    format!(
+                        "Sesión nueva en {}. Escribe tu primer mensaje.",
+                        cwd.display()
+                    ),
+                    true,
+                );
+                self.refresh(true);
+            }
+            Err(e) => show_launch(
+                &app,
+                format!("No se pudo abrir Claude Code: {}", gui::es_host_error(&e)),
+                false,
+            ),
+        }
     }
 
     /// "Elegir carpeta…": the system folder dialog, then a new session.
@@ -244,6 +469,8 @@ impl Screen {
         let Ok(id) = SessionId::new(selected) else {
             return;
         };
+        // A session Flowba runs must not outlive its deletion.
+        self.live.stop(id.as_str());
         match forget_session(&*self.events, &*self.sessions, &*self.attention, &id) {
             Ok(_) => {
                 if let Ok(mut timeline) = self.timeline.lock() {
@@ -267,7 +494,7 @@ impl Screen {
                 backup.display()
             ),
             Ok(None) => "Desconectado.".to_string(),
-            Err(e) => format!("No se pudo desconectar: {e}"),
+            Err(e) => format!("No se pudo desconectar: {}", gui::es_hook_error(&e)),
         };
         self.refresh_hook();
     }
@@ -290,6 +517,13 @@ impl Screen {
             problems.push(e.message().to_string());
             Vec::new()
         });
+        self.poll_changes(&app);
+        self.keep_changes_fresh(&app);
+        for (local, session) in self.live.pump() {
+            if app.get_selected_session() == local.as_str() {
+                app.set_selected_session(session.as_str().into());
+            }
+        }
         let labels = gui::session_labels(&sessions, &timeline);
         let labels_changed = *self.labels.borrow() != labels;
 
@@ -311,17 +545,25 @@ impl Screen {
             problems.push(e.message().to_string());
             Vec::new()
         });
+        let mut cards = build_cards(&sessions, &timeline, &pending, now);
+        self.mark_selected_seen(&app, &mut cards, now);
         gui::sync_attention(
             &self.inbox,
-            gui::attention_rows(&pending, &labels, &timeline, offset),
+            gui::inbox_rows(&pending, &cards, &labels, &timeline, offset),
         );
         self.notify_new_attention(&app, &pending);
+        let prefs = Preferences::load(&self.prefs_path);
+        self.notify_finished_turns(&app, &prefs, &cards, &timeline);
+        self.request_titles(&prefs, &sessions, &timeline);
 
-        let per_session = gui::pending_by_session(&pending);
         gui::sync_in_place(
             &self.sidebar,
-            gui::sidebar_rows(&sessions, &timeline, &per_session, now),
+            gui::grouped_rows(
+                &filter_cards(&cards, &app.get_search()),
+                &self.folded.borrow(),
+            ),
         );
+        self.show_detail(&app, &cards, &timeline);
         let counts = gui::status_counts(&sessions);
         app.set_total_sessions(i32::try_from(sessions.len()).unwrap_or(i32::MAX));
         app.set_count_active(counts.active);
@@ -335,6 +577,197 @@ impl Screen {
         };
         app.set_data_note(note.into());
         *self.labels.borrow_mut() = labels;
+    }
+
+    /// The user is looking at the selected session: whatever it finished is
+    /// no longer news. Only while Flowba has the focus.
+    fn mark_selected_seen(&self, app: &AppWindow, cards: &mut [SessionCard], now: i64) {
+        let selected = app.get_selected_session();
+        let focused = app
+            .window()
+            .with_winit_window(|w| w.has_focus())
+            .unwrap_or(true);
+        if !focused {
+            return;
+        }
+        for card in cards
+            .iter_mut()
+            .filter(|c| c.id.as_str() == selected.as_str() && c.need == Need::FinishedUnseen)
+        {
+            card.need = Need::Idle;
+            self.mark_seen(&selected, now);
+        }
+    }
+
+    /// Records that the user opened a session.
+    fn mark_seen(&self, session: &str, now: i64) {
+        let Ok(id) = SessionId::new(session) else {
+            return;
+        };
+        if let Err(e) = self.sessions.mark_seen(&id, now) {
+            *self.note.borrow_mut() = format!("could not mark as seen: {}", e.message());
+        }
+    }
+
+    /// The selected session's latest word, what its latest turn did and where
+    /// it runs.
+    fn show_detail(&self, app: &AppWindow, cards: &[SessionCard], timeline: &Timeline) {
+        let selected = app.get_selected_session();
+        let card = cards.iter().find(|c| c.id.as_str() == selected.as_str());
+        let summary = card.map(|c| summarize_latest_turn(timeline, &c.id));
+        app.set_detail_message(
+            card.and_then(|c| c.last_message.clone())
+                .unwrap_or_default()
+                .into(),
+        );
+        app.set_detail_headline(card.map(|c| c.headline.clone()).unwrap_or_default().into());
+        app.set_detail_title(card.map(|c| c.title.clone()).unwrap_or_default().into());
+        app.set_detail_cwd(card.map(|c| c.cwd.clone()).unwrap_or_default().into());
+        let count = |n: Option<u32>| i32::try_from(n.unwrap_or(0)).unwrap_or(i32::MAX);
+        app.set_detail_edits(count(summary.map(|s| s.files_edited)));
+        app.set_detail_commands(count(summary.map(|s| s.commands)));
+        app.set_detail_reads(count(summary.map(|s| s.reads)));
+        app.set_detail_errors(count(summary.map(|s| s.errors)));
+        let activity = card.map_or(Activity::Idle, |c| c.activity);
+        app.set_detail_kind(activity.as_ui().into());
+        app.set_detail_label(activity.label_es().into());
+        app.set_detail_tool("".into());
+        self.show_live(app, &selected);
+    }
+
+    /// For a session Flowba runs itself: what it is doing now, the permission
+    /// it waits on, and the writing box.
+    /// For a permission that changes a file: the change, drawn as a diff.
+    fn show_permission_diff(&self, app: &AppWindow, view: &live::LiveView) {
+        let Some(prompt) = &view.permission else {
+            self.perm_shown.borrow_mut().clear();
+            self.perm_lines.set_vec(Vec::new());
+            return;
+        };
+        // Once per request: the file does not change while it waits.
+        if *self.perm_shown.borrow() == prompt.request_id {
+            return;
+        }
+        *self.perm_shown.borrow_mut() = prompt.request_id.clone();
+        let cwd = view.cwd.clone();
+        let read = |path: &str| {
+            let p = Path::new(path);
+            let full = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                cwd.join(p)
+            };
+            std::fs::read_to_string(full).ok()
+        };
+        match proposed_change(&prompt.tool, &prompt.input, &read) {
+            Some(change) => {
+                let (rows, _) = gui::diff_rows(&change);
+                app.set_perm_width(gui::diff_width(&rows));
+                app.set_perm_file(change.path.as_str().into());
+                app.set_perm_added(i32::try_from(change.added).unwrap_or(i32::MAX));
+                app.set_perm_removed(i32::try_from(change.removed).unwrap_or(i32::MAX));
+                self.perm_lines.set_vec(rows);
+            }
+            None => self.perm_lines.set_vec(Vec::new()),
+        }
+    }
+
+    fn show_live(&self, app: &AppWindow, selected: &str) {
+        let view = self.live.view(selected);
+        app.set_live(view.is_some());
+        let Some(view) = view else {
+            app.set_draft(false);
+            app.set_live_busy(false);
+            app.set_live_permission("".into());
+            return;
+        };
+        app.set_live_busy(view.busy);
+        app.set_live_can_always(
+            view.permission
+                .as_ref()
+                .is_some_and(PermissionPrompt::can_allow_always),
+        );
+        self.show_permission_diff(app, &view);
+        app.set_live_permission(
+            view.permission
+                .as_ref()
+                .map(|p| p.summary.clone())
+                .unwrap_or_default()
+                .into(),
+        );
+        if !view.text.is_empty() {
+            app.set_detail_message(view.text.clone().into());
+        }
+        let headline = if view.ended {
+            "La sesión terminó.".to_string()
+        } else if view.permission.is_some() {
+            "Te espera: permiso".to_string()
+        } else if let Some(tool) = &view.tool {
+            format!("Trabajando · {tool}")
+        } else if view.busy {
+            "Claude está pensando…".to_string()
+        } else if view.failed {
+            "El último turno falló.".to_string()
+        } else if view.text.is_empty() {
+            "Escribe tu mensaje.".to_string()
+        } else {
+            "Lista. Escribe tu siguiente mensaje.".to_string()
+        };
+        app.set_detail_headline(headline.into());
+        app.set_detail_tool(view.tool.clone().unwrap_or_default().into());
+        // What it is doing right now, ahead of what the hooks last said.
+        if view.permission.is_some() {
+            app.set_detail_kind("waiting".into());
+            app.set_detail_label(Activity::Waiting.label_es().into());
+        } else if view.busy && app.get_detail_kind() == "idle" {
+            app.set_detail_kind("thinking".into());
+            app.set_detail_label(Activity::Thinking.label_es().into());
+        }
+        if app.get_detail_cwd().is_empty() {
+            app.set_detail_cwd(view.cwd.display().to_string().into());
+        }
+        // Not named yet: Claude Code names the session after the first message.
+        let draft = app.get_detail_title().is_empty();
+        app.set_draft(draft);
+        if draft {
+            app.set_detail_title("Sesión nueva".into());
+            app.set_timeline_title("Sesión nueva".into());
+            app.set_detail_label("Sesión nueva".into());
+        }
+    }
+
+    /// Hands sessions that are due for a generated name to the worker (only
+    /// when the person turned that on).
+    fn request_titles(&self, prefs: &Preferences, sessions: &[Session], timeline: &Timeline) {
+        if !prefs.generate_titles() {
+            return;
+        }
+        for request in self.titles.borrow_mut().due(sessions, timeline) {
+            let _ = self.title_requests.send(request);
+        }
+    }
+
+    /// Flashes the taskbar button when a long turn ends while Flowba is in
+    /// the background (if the user did not turn this off).
+    fn notify_finished_turns(
+        &self,
+        app: &AppWindow,
+        prefs: &Preferences,
+        cards: &[SessionCard],
+        timeline: &Timeline,
+    ) {
+        let finished =
+            self.finishes
+                .borrow_mut()
+                .observe(cards, timeline, prefs.notify_after_secs());
+        if finished.is_empty() || !prefs.notify_finished() {
+            return;
+        }
+        app.window().with_winit_window(|w| {
+            if !w.has_focus() {
+                w.request_user_attention(Some(UserAttentionType::Informational));
+            }
+        });
     }
 
     /// Flashes the taskbar button when an item arrives while Flowba is in
@@ -351,6 +784,28 @@ impl Screen {
             });
         }
     }
+}
+
+/// Asks Claude Code for names one at a time, off the UI thread. A failure
+/// only means the session keeps the name it has.
+fn spawn_title_worker(
+    sessions: Arc<dyn SessionStore>,
+    work_dir: PathBuf,
+) -> Sender<(SessionId, TitleRequest)> {
+    let (tx, rx) = channel::<(SessionId, TitleRequest)>();
+    std::thread::spawn(move || {
+        let generator = ClaudeTitleGenerator::new(work_dir);
+        for (id, request) in rx {
+            let _ = generate_and_store(
+                &generator,
+                &*sessions,
+                &id,
+                &request,
+                SystemClock.now_millis(),
+            );
+        }
+    });
+    tx
 }
 
 fn show_launch(app: &AppWindow, note: String, ok: bool) {
@@ -373,6 +828,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let app = AppWindow::new()?;
     let stores = open_stores();
+    let title_requests = spawn_title_worker(stores.sessions.clone(), data.join("titles"));
 
     // Observer wiring: the poller is the event source, the timeline feed
     // keeps the in-memory projection the screen renders.
@@ -405,9 +861,29 @@ fn main() -> Result<(), slint::PlatformError> {
         hook: HookSetup::from_env(system_env),
         hook_detail: RefCell::default(),
         updates: UpdateFlow::start(Arc::new(GitHubReleases::default()), install.clone(), &data),
+        live: live::LiveSessions::new(Arc::new(ClaudeHost)),
+        prefs_path: data.join(PREFERENCES_FILE),
+        finishes: RefCell::default(),
+        changes: Arc::new(GitChanges),
+        changes_rx: RefCell::default(),
+        change_data: RefCell::default(),
+        perm_lines: Rc::new(VecModel::default()),
+        perm_shown: RefCell::default(),
+        change_path: RefCell::default(),
+        changes_at: Cell::new(None),
+        change_files: Rc::new(VecModel::default()),
+        change_lines: Rc::new(VecModel::default()),
+        folded: RefCell::default(),
+        titles: RefCell::new(TitleRefresher::new(SystemClock.now_millis())),
+        title_requests,
     });
     app.set_version(flowba::VERSION.into());
     app.set_check_updates(screen.updates.checks_enabled());
+    {
+        let prefs = Preferences::load(&screen.prefs_path);
+        app.set_notify_finished(prefs.notify_finished());
+        app.set_generate_titles(prefs.generate_titles());
+    }
     app.set_data_path(db_path(system_env).display().to_string().into());
 
     // After an update the registered hook is the previous version's: an
@@ -437,6 +913,116 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     });
+    app.on_send_message({
+        let screen = screen.clone();
+        move |text| {
+            let Some(app) = screen.app.upgrade() else {
+                return;
+            };
+            let selected = app.get_selected_session();
+            if let Err(e) = screen.live.send(selected.as_str(), text.trim()) {
+                show_launch(
+                    &app,
+                    format!("No se pudo enviar: {}", gui::es_host_error(&e)),
+                    false,
+                );
+            }
+            screen.refresh(false);
+        }
+    });
+    app.on_answer_permission({
+        let screen = screen.clone();
+        move |answer| {
+            let Some(app) = screen.app.upgrade() else {
+                return;
+            };
+            let answer = match answer.as_str() {
+                "always" => PermissionAnswer::AllowAlways,
+                "deny" => PermissionAnswer::Deny,
+                _ => PermissionAnswer::Allow,
+            };
+            let selected = app.get_selected_session();
+            if let Err(e) = screen.live.answer(selected.as_str(), answer) {
+                show_launch(
+                    &app,
+                    format!("No se pudo responder: {}", gui::es_host_error(&e)),
+                    false,
+                );
+            }
+            // Answered here: the item in the inbox is settled, whatever the
+            // answer (a denial leaves no later event to clear it).
+            if let Ok(id) = SessionId::new(selected.as_str()) {
+                let _ = screen
+                    .attention
+                    .resolve_session(&id, screen.clock.now_millis());
+            }
+            screen.refresh(false);
+        }
+    });
+    app.on_interrupt_live({
+        let screen = screen.clone();
+        move || {
+            let Some(app) = screen.app.upgrade() else {
+                return;
+            };
+            if let Err(e) = screen.live.interrupt(app.get_selected_session().as_str()) {
+                show_launch(
+                    &app,
+                    format!("No se pudo interrumpir: {}", gui::es_host_error(&e)),
+                    false,
+                );
+            }
+            screen.refresh(false);
+        }
+    });
+    app.on_rename_session({
+        let screen = screen.clone();
+        move |session_id, title| {
+            let title = title.trim();
+            if let (Ok(id), false) = (SessionId::new(session_id.as_str()), title.is_empty()) {
+                let title: String = title.chars().take(TITLE_MAX_CHARS).collect();
+                let _ = screen.sessions.set_title(
+                    &id,
+                    &title,
+                    TitleSource::User,
+                    screen.clock.now_millis(),
+                );
+            }
+            screen.refresh(true);
+        }
+    });
+    app.on_set_generate_titles({
+        let screen = screen.clone();
+        move |on| {
+            let mut prefs = Preferences::load(&screen.prefs_path);
+            prefs.set_generate_titles(on);
+            if let Err(e) = prefs.save()
+                && let Some(app) = screen.app.upgrade()
+            {
+                show_launch(
+                    &app,
+                    format!("No se pudo guardar la preferencia: {e}"),
+                    false,
+                );
+            }
+        }
+    });
+    app.on_set_notify_finished({
+        let screen = screen.clone();
+        move |on| {
+            let mut prefs = Preferences::load(&screen.prefs_path);
+            prefs.set_notify_finished(on);
+            if let Err(e) = prefs.save()
+                && let Some(app) = screen.app.upgrade()
+            {
+                show_launch(
+                    &app,
+                    format!("No se pudo guardar la preferencia: {e}"),
+                    false,
+                );
+            }
+        }
+    });
     app.on_set_check_updates({
         let screen = screen.clone();
         move |on| {
@@ -451,7 +1037,11 @@ fn main() -> Result<(), slint::PlatformError> {
             let db = db_path(system_env);
             let folder = db.parent().unwrap_or(Path::new("."));
             if let (Err(e), Some(app)) = (desktop::open_folder(folder), screen.app.upgrade()) {
-                show_launch(&app, format!("No se pudo abrir la carpeta: {e}"), false);
+                show_launch(
+                    &app,
+                    format!("No se pudo abrir la carpeta: {}", gui::es_desktop_error(&e)),
+                    false,
+                );
             }
         }
     });
@@ -467,6 +1057,9 @@ fn main() -> Result<(), slint::PlatformError> {
 
     app.set_timeline(ModelRc::from(screen.rows.clone()));
     app.set_sidebar(ModelRc::from(screen.sidebar.clone()));
+    app.set_change_files(ModelRc::from(screen.change_files.clone()));
+    app.set_change_lines(ModelRc::from(screen.change_lines.clone()));
+    app.set_perm_lines(ModelRc::from(screen.perm_lines.clone()));
     app.set_attention(ModelRc::from(screen.inbox.clone()));
     screen.refresh(true);
 
@@ -497,16 +1090,44 @@ fn main() -> Result<(), slint::PlatformError> {
                 if app.get_selected_session() != session_id {
                     app.set_continue_warning("".into());
                     app.set_delete_warning("".into());
+                    app.set_show_activity(false);
+                    app.set_renaming(false);
+                    app.set_message_expanded(false);
                 }
-                app.set_selected_session(session_id);
+                app.set_selected_session(session_id.clone());
+                screen.mark_seen(session_id.as_str(), screen.clock.now_millis());
             }
             screen.refresh(true);
+        }
+    });
+
+    app.on_search_changed({
+        let screen = screen.clone();
+        move |_| screen.refresh(false)
+    });
+    app.on_mark_seen({
+        let screen = screen.clone();
+        move |session_id| {
+            screen.mark_seen(session_id.as_str(), screen.clock.now_millis());
+            screen.refresh(false);
         }
     });
 
     app.on_continue_session({
         let screen = screen.clone();
         move |force| screen.continue_session(force)
+    });
+    app.on_open_changes({
+        let screen = screen.clone();
+        move || screen.open_changes()
+    });
+    app.on_select_change({
+        let screen = screen.clone();
+        move |i| screen.select_change(i)
+    });
+    app.on_open_in_terminal({
+        let screen = screen.clone();
+        move || screen.open_in_terminal()
     });
     app.on_new_session({
         let screen = screen.clone();
@@ -532,6 +1153,20 @@ fn main() -> Result<(), slint::PlatformError> {
                 app.set_filter(filter);
             }
             screen.refresh(true);
+        }
+    });
+
+    app.on_toggle_group({
+        let screen = screen.clone();
+        move |cwd| {
+            {
+                let mut folded = screen.folded.borrow_mut();
+                let key = cwd.to_string();
+                if !folded.remove(&key) {
+                    folded.insert(key);
+                }
+            }
+            screen.refresh(false);
         }
     });
 
@@ -569,5 +1204,8 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    app.run()
+    let result = app.run();
+    // Close the Claude Code processes Flowba started.
+    screen.live.stop_all();
+    result
 }

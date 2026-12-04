@@ -61,6 +61,52 @@ fn hook_stores_events_sessions_and_attention() {
 }
 
 #[test]
+fn hook_keeps_the_title_and_the_final_message() {
+    let dir = tempfile::tempdir().unwrap();
+    for raw in [
+        common::session_start("dg"),
+        common::prompt_titled("dg", "arregla el login", "Login roto"),
+        common::stop_with_message("dg", "Quedó arreglado."),
+    ] {
+        assert_silent_success(&run_hook(dir.path(), &raw));
+    }
+
+    let db = SqliteStore::open(dir.path().join("flowba.db")).unwrap();
+    let session = db.get(&SessionId::new("dg").unwrap()).unwrap().unwrap();
+    assert_eq!(session.digest.title.as_deref(), Some("Login roto"));
+    assert_eq!(
+        session.digest.last_message.as_deref(),
+        Some("Quedó arreglado.")
+    );
+}
+
+#[test]
+fn the_headless_title_call_is_not_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flowba-hook"))
+        .env("FLOWBA_DATA_DIR", dir.path())
+        .env_remove("FLOWBA_DB")
+        .env("FLOWBA_INTERNAL", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(common::session_start("internal").as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_silent_success(&out);
+    assert!(
+        !dir.path().join("flowba.db").exists(),
+        "nothing recorded for Flowba's own call"
+    );
+}
+
+#[test]
 fn duplicate_delivery_is_stored_once() {
     let dir = tempfile::tempdir().unwrap();
     let raw = common::pre_bash("e2e", "t1", "ls");

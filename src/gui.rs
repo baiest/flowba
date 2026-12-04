@@ -5,18 +5,23 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use flowba::application::overview::{Need, SessionCard, display_title, short_id};
+use flowba::application::ports::HostError;
 use flowba::application::timeline::{EntryKind, EntryStatus, Timeline, TimelineEntry};
-use flowba::application::view::{
-    SyncPlan, clock_hms, group_sessions_by_project, relative_time_es, sync_plan,
-};
-use flowba::domain::{AttentionItem, AttentionKind, Millis, Session, SessionId, SessionStatus};
+use flowba::application::update::UpdateError;
+use flowba::application::view::{SyncPlan, clock_hms, sync_plan};
+use flowba::domain::{AttentionItem, AttentionKind, Session, SessionId, SessionStatus};
+use flowba::infrastructure::claude_settings::SettingsError;
+use flowba::infrastructure::desktop::DesktopError;
+use flowba::infrastructure::hook_setup::HookError;
 use flowba::infrastructure::terminal::{ClaudeLaunch, LaunchError, claude_command_line};
+use flowba::infrastructure::updater::StartUpdateError;
 use slint::{Model, VecModel};
 
-use crate::{AttentionRow, SidebarRow, TimelineRow};
+use crate::{AttentionRow, ChangeFile, DiffRow, SidebarRow, TimelineRow};
+use flowba::application::changes::{ChangeKind, ChangesError, FileChange, LineKind};
 
 pub const GLOBAL_TITLE: &str = "Timeline global";
-const SHORT_ID_CHARS: usize = 8;
 
 /// Category chips above the timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,11 +52,8 @@ impl Filter {
     }
 }
 
-fn short_id(id: &SessionId) -> String {
-    id.as_str().chars().take(SHORT_ID_CHARS).collect()
-}
-
-/// Session title: its first prompt, or a short id before there is one.
+/// Title of a session that is not in the list (any more): its first
+/// prompt, or a short id.
 pub fn session_title(timeline: &Timeline, id: &SessionId) -> String {
     timeline
         .session_title(id)
@@ -64,7 +66,7 @@ pub fn session_labels(sessions: &[Session], timeline: &Timeline) -> HashMap<Sess
     sessions
         .iter()
         .map(|s| {
-            let label = format!("{} · {}", s.project, session_title(timeline, &s.id));
+            let label = format!("{} · {}", s.project, display_title(s, timeline));
             (s.id.clone(), label)
         })
         .collect()
@@ -98,7 +100,7 @@ pub fn timeline_rows(
     expanded: &HashSet<String>,
     utc_offset_secs: i32,
 ) -> Vec<TimelineRow> {
-    timeline
+    let mut rows: Vec<TimelineRow> = timeline
         .newest_first()
         .filter(|e| selected.is_empty() || e.session_id.as_str() == selected)
         .filter(|e| filter.matches(e))
@@ -118,60 +120,64 @@ pub fn timeline_rows(
             grouped: i32::try_from(e.count).unwrap_or(i32::MAX),
             expanded: expanded.contains(&e.key),
         })
+        .collect();
+    // The global view puts the newest on top; one session reads like a chat,
+    // oldest first with the newest next to the writing box.
+    if !selected.is_empty() {
+        rows.reverse();
+    }
+    rows
+}
+
+/// One row per session card, already ordered (what needs the human first).
+pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
+    cards
+        .iter()
+        .map(|c| SidebarRow {
+            title: c.title.as_str().into(),
+            project: c.project.as_str().into(),
+            headline: c.headline.as_str().into(),
+            ago: c.ago.as_str().into(),
+            status: c.status.as_str().into(),
+            header: false,
+            folded: false,
+            need: c.need.as_ui().into(),
+            activity: c.activity.as_ui().into(),
+            label: c.activity.label_es().into(),
+            session_id: c.id.as_str().into(),
+            pending: i32::try_from(c.pending).unwrap_or(i32::MAX),
+            cwd: c.cwd.as_str().into(),
+        })
         .collect()
 }
 
-/// Unattended items per session.
-pub fn pending_by_session(items: &[AttentionItem]) -> HashMap<SessionId, i32> {
-    let mut counts = HashMap::new();
-    for a in items {
-        *counts.entry(a.session_id.clone()).or_insert(0) += 1;
-    }
-    counts
-}
-
-/// Project headers, each followed by its sessions (most recent first).
-pub fn sidebar_rows(
-    sessions: &[Session],
-    timeline: &Timeline,
-    pending: &HashMap<SessionId, i32>,
-    now: Millis,
-) -> Vec<SidebarRow> {
-    let mut latest: HashMap<&SessionId, &str> = HashMap::new();
-    for e in timeline.newest_first() {
-        latest.entry(&e.session_id).or_insert(&e.description);
-    }
-
-    let mut rows = Vec::new();
-    for group in group_sessions_by_project(sessions) {
-        // "+" opens a new session where the project's latest one ran.
-        let cwd = group
-            .sessions
-            .iter()
-            .max_by_key(|s| s.last_event_at)
-            .map(|s| s.cwd.as_str())
-            .unwrap_or("");
-        rows.push(SidebarRow {
-            is_header: true,
-            label: group.project.as_str().into(),
-            cwd: cwd.into(),
-            ..Default::default()
-        });
-        for s in &group.sessions {
-            let detail = latest.get(&s.id).copied().unwrap_or(s.cwd.as_str());
-            rows.push(SidebarRow {
-                is_header: false,
-                label: session_title(timeline, &s.id).into(),
-                detail: detail.into(),
-                ago: relative_time_es(now, s.last_event_at).into(),
-                status: s.status.as_str().into(),
-                session_id: s.id.as_str().into(),
-                pending: pending.get(&s.id).copied().unwrap_or(0),
-                cwd: Default::default(),
-            });
+/// The sidebar list grouped by folder, like a file tree: a heading, then that
+/// folder's sessions. Groups keep the order of their most urgent session.
+pub fn grouped_rows(cards: &[SessionCard], folded: &HashSet<String>) -> Vec<SidebarRow> {
+    let mut order: Vec<&str> = Vec::new();
+    for c in cards {
+        if !order.contains(&c.cwd.as_str()) {
+            order.push(c.cwd.as_str());
         }
     }
-    rows
+    let mut out = Vec::new();
+    for cwd in order {
+        let group: Vec<SessionCard> = cards.iter().filter(|c| c.cwd == cwd).cloned().collect();
+        let rows = card_rows(&group);
+        let is_folded = folded.contains(cwd);
+        out.push(SidebarRow {
+            header: true,
+            folded: is_folded,
+            cwd: cwd.into(),
+            title: group[0].project.as_str().into(),
+            ago: group.len().to_string().into(),
+            ..Default::default()
+        });
+        if !is_folded {
+            out.extend(rows);
+        }
+    }
+    out
 }
 
 /// What "Continuar" resumes, and whether the session still looks open.
@@ -242,6 +248,186 @@ pub fn download_progress(done: u64, total: Option<u64>) -> (f32, String) {
     }
 }
 
+/// Error texts for the person using the app: the code reports typed English
+/// errors, this is the only place they become Spanish.
+pub fn es_launch_error(e: &LaunchError) -> String {
+    match e {
+        LaunchError::InvalidSessionId(id) => format!("id de sesión no válido: {id:?}"),
+        LaunchError::MissingFolder(dir) => {
+            format!("la carpeta de la sesión ya no existe: {}", dir.display())
+        }
+        LaunchError::ClaudeNotFound => {
+            "no se encontró el comando `claude`; instala Claude Code y vuelve a intentarlo".into()
+        }
+        LaunchError::Unsupported => "abrir una terminal no está soportado en este sistema".into(),
+        LaunchError::Spawn(e) => format!("no se pudo abrir la terminal: {e}"),
+    }
+}
+
+pub fn es_desktop_error(e: &DesktopError) -> String {
+    match e {
+        DesktopError::NotHttps => "solo se abren direcciones https".into(),
+        DesktopError::MissingFolder(dir) => format!("la carpeta no existe: {}", dir.display()),
+        DesktopError::Open(e) => format!("no se pudo abrir: {e}"),
+    }
+}
+
+pub fn es_update_error(e: &UpdateError) -> String {
+    match e {
+        UpdateError::Network(e) => format!("sin conexión con GitHub ({e})"),
+        UpdateError::InvalidResponse(e) => format!("respuesta no válida: {e}"),
+        UpdateError::Api(message) => format!("GitHub: {message}"),
+        UpdateError::NoInstaller => "esta versión no tiene instalador para tu sistema".into(),
+        UpdateError::NoChecksums => "esta versión no publica sus sumas de verificación".into(),
+        UpdateError::NotInChecksums => {
+            "el instalador no aparece en las sumas de verificación".into()
+        }
+        UpdateError::ChecksumMismatch => {
+            "la suma de verificación del instalador no coincide; no se instaló".into()
+        }
+        UpdateError::Io(e) => format!("error de archivo: {e}"),
+    }
+}
+
+pub fn es_start_update_error(e: &StartUpdateError) -> String {
+    match e {
+        StartUpdateError::NotInstalled => {
+            "esta copia de Flowba no se instaló con el instalador".into()
+        }
+        StartUpdateError::BadDownloadPath => "carpeta de descarga no válida".into(),
+        StartUpdateError::Prepare(e) => format!("no se pudo preparar la actualización: {e}"),
+        StartUpdateError::Spawn(e) => format!("no se pudo iniciar la actualización: {e}"),
+    }
+}
+
+pub fn es_settings_error(e: &SettingsError) -> String {
+    match e {
+        SettingsError::Io(e) => format!("error de archivo: {e}"),
+        SettingsError::InvalidJson(e) => format!("settings.json no es un JSON válido: {e}"),
+        SettingsError::UnexpectedShape(e) => {
+            format!("settings.json tiene una forma inesperada: {e}")
+        }
+    }
+}
+
+pub fn es_changes_error(e: &ChangesError) -> String {
+    match e {
+        ChangesError::GitNotFound => {
+            "no se encontró `git`; instálalo para ver los cambios del código".into()
+        }
+        ChangesError::NotARepo => {
+            "esta carpeta no es un repositorio git, así que no hay cambios que mostrar".into()
+        }
+        ChangesError::Failed(e) => format!("git falló: {e}"),
+    }
+}
+
+/// Most lines drawn for one file; a bigger diff is cut with a note.
+pub const MAX_DIFF_LINES: usize = 4000;
+
+fn kind_ui(kind: ChangeKind) -> &'static str {
+    match kind {
+        ChangeKind::Modified => "modified",
+        ChangeKind::Added => "added",
+        ChangeKind::Deleted => "deleted",
+        ChangeKind::Renamed => "renamed",
+        ChangeKind::Binary => "binary",
+    }
+}
+
+pub fn change_files(files: &[FileChange]) -> Vec<ChangeFile> {
+    files
+        .iter()
+        .map(|f| ChangeFile {
+            path: f.path.as_str().into(),
+            name: f.path.rsplit('/').next().unwrap_or(&f.path).into(),
+            dir: f.path.rsplit_once('/').map_or("", |(d, _)| d).into(),
+            kind: kind_ui(f.kind).into(),
+            added: i32::try_from(f.added).unwrap_or(i32::MAX),
+            removed: i32::try_from(f.removed).unwrap_or(i32::MAX),
+        })
+        .collect()
+}
+
+/// Pixels the widest line needs: gutter, sign and monospace text.
+pub fn diff_width(rows: &[DiffRow]) -> f32 {
+    let longest = rows
+        .iter()
+        .map(|r| r.text.chars().count())
+        .max()
+        .unwrap_or(0);
+    // 96 gutter + 22 sign + 20 margin; 12px Consolas is about 6.8px a char.
+    138.0 + longest as f32 * 6.9
+}
+
+/// Lines added and removed across every file.
+pub fn change_totals(files: &[FileChange]) -> (i32, i32) {
+    let sum = |f: fn(&FileChange) -> u32| {
+        i32::try_from(files.iter().map(f).sum::<u32>()).unwrap_or(i32::MAX)
+    };
+    (sum(|f| f.added), sum(|f| f.removed))
+}
+
+/// The lines of one file's diff and a note when it was cut or has none.
+pub fn diff_rows(file: &FileChange) -> (Vec<DiffRow>, String) {
+    let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+    let rows = file
+        .lines
+        .iter()
+        .take(MAX_DIFF_LINES)
+        .map(|l| DiffRow {
+            kind: match l.kind {
+                LineKind::Added => "add",
+                LineKind::Removed => "del",
+                LineKind::Context => "ctx",
+                LineKind::Hunk => "hunk",
+            }
+            .into(),
+            old_no: number(l.old_no).into(),
+            new_no: number(l.new_no).into(),
+            text: l.text.as_str().into(),
+        })
+        .collect();
+    let note = if file.kind == ChangeKind::Binary {
+        "Archivo binario: no hay texto que mostrar.".to_string()
+    } else if file.lines.len() > MAX_DIFF_LINES {
+        format!("Mostrando las primeras {MAX_DIFF_LINES} líneas.")
+    } else if file.lines.is_empty() {
+        match file.kind {
+            ChangeKind::Renamed => "Solo cambió de nombre.".to_string(),
+            _ => "Sin líneas que mostrar (archivo vacío o muy grande).".to_string(),
+        }
+    } else {
+        String::new()
+    };
+    (rows, note)
+}
+
+pub fn es_host_error(e: &HostError) -> String {
+    match e {
+        HostError::ClaudeNotFound => {
+            "no se encontró el comando `claude`; instala Claude Code y vuelve a intentarlo".into()
+        }
+        HostError::Spawn(e) => format!("no se pudo iniciar Claude Code: {e}"),
+        HostError::Closed => "la sesión ya no está en marcha".into(),
+        HostError::Io(e) => format!("no se pudo hablar con Claude Code: {e}"),
+    }
+}
+
+pub fn es_hook_error(e: &HookError) -> String {
+    match e {
+        HookError::HookMissing(path) => {
+            format!(
+                "no se encontró flowba-hook junto a Flowba ({})",
+                path.display()
+            )
+        }
+        HookError::Settings(e) => es_settings_error(e),
+        HookError::Database(e) => format!("base de datos: {e}"),
+        HookError::Io { path, message } => format!("{}: {message}", path.display()),
+    }
+}
+
 /// Line shown under the timeline header after opening a terminal.
 pub fn launch_note(
     cwd: &Path,
@@ -259,7 +445,10 @@ pub fn launch_note(
                 true,
             )
         }
-        Err(e) => (format!("No se pudo abrir Claude Code: {e}"), false),
+        Err(e) => (
+            format!("No se pudo abrir Claude Code: {}", es_launch_error(&e)),
+            false,
+        ),
     }
 }
 
@@ -292,6 +481,37 @@ fn attention_label(kind: AttentionKind) -> &'static str {
     }
 }
 
+/// The inbox: pending items (oldest first), then the sessions whose turn
+/// finished and were not opened since (most recent first). The second kind is
+/// derived, not stored: opening the session clears it.
+pub fn inbox_rows(
+    items: &[AttentionItem],
+    cards: &[SessionCard],
+    labels: &HashMap<SessionId, String>,
+    timeline: &Timeline,
+    utc_offset_secs: i32,
+) -> Vec<AttentionRow> {
+    let mut rows = attention_rows(items, labels, timeline, utc_offset_secs);
+    rows.extend(
+        cards
+            .iter()
+            .filter(|c| c.need == Need::FinishedUnseen)
+            .map(|c| AttentionRow {
+                key: format!("finished:{}", c.id.as_str()).into(),
+                id: 0,
+                session_id: c.id.as_str().into(),
+                session_label: label_of(labels, timeline, &c.id).into(),
+                time: clock_hms(c.last_event_at, utc_offset_secs).into(),
+                kind: FINISHED_KIND.into(),
+                message: c.headline.as_str().into(),
+            }),
+    );
+    rows
+}
+
+/// Kind tag of the inbox rows that stand for a finished turn.
+pub const FINISHED_KIND: &str = "terminó";
+
 pub fn attention_rows(
     items: &[AttentionItem],
     labels: &HashMap<SessionId, String>,
@@ -302,6 +522,7 @@ pub fn attention_rows(
         .iter()
         .filter_map(|a| {
             Some(AttentionRow {
+                key: format!("attention:{}", a.id.0).into(),
                 id: i32::try_from(a.id.0).ok()?,
                 session_id: a.session_id.as_str().into(),
                 session_label: label_of(labels, timeline, &a.session_id).into(),
@@ -343,15 +564,18 @@ pub fn sync_in_place<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: 
 /// Attention inbox: removes resolved items and inserts new ones without
 /// touching the cards that stay (so they don't fade in again).
 pub fn sync_attention(model: &VecModel<AttentionRow>, rows: Vec<AttentionRow>) {
-    let keep: HashSet<i32> = rows.iter().map(|r| r.id).collect();
+    let keep: HashSet<String> = rows.iter().map(|r| r.key.to_string()).collect();
     for i in (0..model.row_count()).rev() {
-        if model.row_data(i).is_some_and(|r| !keep.contains(&r.id)) {
+        if model
+            .row_data(i)
+            .is_some_and(|r| !keep.contains(r.key.as_str()))
+        {
             model.remove(i);
         }
     }
     for (i, row) in rows.iter().enumerate() {
         match model.row_data(i) {
-            Some(current) if current.id == row.id => {
+            Some(current) if current.key == row.key => {
                 if current != *row {
                     model.set_row_data(i, row.clone());
                 }
@@ -375,7 +599,9 @@ fn patch<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: &[T], from: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flowba::domain::{AttentionId, Event, EventId, EventKind, NewEvent, Origin, SessionStatus};
+    use flowba::domain::{
+        AttentionId, Event, EventId, EventKind, Millis, NewEvent, Origin, SessionStatus,
+    };
 
     const T0: Millis = 1_780_000_000_000;
 
@@ -411,6 +637,7 @@ mod tests {
             started_at: T0,
             last_event_at: last,
             ended_at: None,
+            digest: Default::default(),
         }
     }
 
@@ -480,40 +707,77 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_groups_sessions_under_project_headers() {
+    fn sessions_are_grouped_under_their_folder() {
+        use flowba::application::overview::build_cards;
         let t = sample_timeline();
-        let pending: HashMap<SessionId, i32> = [(SessionId::new("s-web").unwrap(), 2)].into();
-        let rows = sidebar_rows(&sessions(), &t, &pending, T0 + 120_000);
-        let shape: Vec<(bool, &str)> = rows
-            .iter()
-            .map(|r| (r.is_header, r.label.as_str()))
-            .collect();
-        assert_eq!(
-            shape,
-            [
-                (true, "web"),
-                (false, "sesión s-web"),
-                (true, "api"),
-                (false, "arregla los tests"),
-            ]
-        );
-        assert_eq!(rows[1].ago, "hace 1 min");
-        assert_eq!(rows[1].status, "error");
-        assert_eq!(rows[1].pending, 2);
-        assert_eq!(rows[3].pending, 0);
-        assert_eq!(rows[3].detail, "evento 3", "latest activity of the session");
-        assert_eq!(rows[0].cwd, r"C:\dev\web", "headers know where to open");
-        assert_eq!(rows[1].cwd, "");
+        let cards = build_cards(&sessions(), &t, &[], T0 + 120_000);
+        let rows = grouped_rows(&cards, &HashSet::new());
+        // two folders: heading, session, heading, session
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].header && !rows[1].header && rows[2].header && !rows[3].header);
+        assert_eq!(rows[0].ago, "1");
+        assert_eq!(rows[0].title, rows[1].project);
+
+        let folded: HashSet<String> = [rows[1].cwd.to_string()].into();
+        let rows = grouped_rows(&cards, &folded);
+        assert_eq!(rows.len(), 3, "a folded folder keeps only its heading");
+        assert!(rows[0].folded);
     }
 
     #[test]
-    fn headers_open_new_sessions_in_the_latest_folder() {
-        let mut older = session("s-old", "api", SessionStatus::Done, T0);
-        older.cwd = r"C:\old\api".into();
-        let newer = session("s-new", "api", SessionStatus::Done, T0 + 9000);
-        let rows = sidebar_rows(&[older, newer], &Timeline::default(), &HashMap::new(), T0);
-        assert!(rows[0].is_header);
-        assert_eq!(rows[0].cwd, r"C:\dev\api");
+    fn card_rows_carry_what_the_list_shows() {
+        use flowba::application::overview::build_cards;
+        let t = sample_timeline();
+        let items = [AttentionItem {
+            id: AttentionId(7),
+            session_id: SessionId::new("s-web").unwrap(),
+            event_id: EventId(4),
+            kind: AttentionKind::Permission,
+            message: "Solicita permiso".into(),
+            created_at: T0,
+            resolved_at: None,
+        }];
+        let cards = build_cards(&sessions(), &t, &items, T0 + 120_000);
+        let rows = card_rows(&cards);
+        assert_eq!(rows.len(), 2);
+        // the one that waits for you comes first
+        assert_eq!(rows[0].session_id, "s-web");
+        assert_eq!(rows[0].need, "needs-you");
+        assert_eq!(rows[0].headline, "Te espera: Solicita permiso");
+        assert_eq!(rows[0].pending, 1);
+        assert_eq!(rows[0].project, "web");
+        assert_eq!(rows[0].cwd, r"C:\dev\web", "each card knows where to open");
+        assert_eq!(rows[0].ago, "hace 1 min");
+        assert_eq!(rows[1].title, "arregla los tests");
+        assert_eq!(rows[1].need, "working");
+        assert!(
+            rows[1].headline.starts_with("Trabajando"),
+            "{}",
+            rows[1].headline
+        );
+    }
+
+    #[test]
+    fn finished_sessions_show_in_the_inbox_until_opened() {
+        use flowba::application::overview::build_cards;
+        let t = sample_timeline();
+        let mut list = sessions();
+        list[1].status = SessionStatus::Waiting;
+        list[1].digest.last_message = Some("Listo: 3 archivos.".into());
+        list[1].digest.last_message_at = Some(T0 + 4000);
+        let labels = session_labels(&list, &t);
+
+        let cards = build_cards(&list, &t, &[], T0 + 9000);
+        let rows = inbox_rows(&[], &cards, &labels, &t, 0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, FINISHED_KIND);
+        assert_eq!(rows[0].key, "finished:s-api");
+        assert_eq!(rows[0].message, "Terminó: Listo: 3 archivos.");
+        assert_eq!(rows[0].session_id, "s-api");
+
+        list[1].digest.seen_at = Some(T0 + 5000);
+        let cards = build_cards(&list, &t, &[], T0 + 9000);
+        assert!(inbox_rows(&[], &cards, &labels, &t, 0).is_empty());
     }
 
     #[test]
@@ -564,6 +828,18 @@ mod tests {
     }
 
     #[test]
+    fn typed_english_errors_reach_the_user_in_spanish() {
+        assert_eq!(
+            es_desktop_error(&DesktopError::NotHttps),
+            "solo se abren direcciones https"
+        );
+        assert!(es_update_error(&UpdateError::ChecksumMismatch).contains("no coincide"));
+        assert!(es_update_error(&UpdateError::Network("timeout".into())).contains("sin conexión"));
+        assert!(es_launch_error(&LaunchError::ClaudeNotFound).contains("instala Claude Code"));
+        assert!(es_start_update_error(&StartUpdateError::NotInstalled).contains("instalador"));
+    }
+
+    #[test]
     fn launch_notes_say_what_opened_or_why_not() {
         let cwd = Path::new(r"C:\dev\api");
         let (ok, fine) = launch_note(cwd, &ClaudeLaunch::Resume("abc".into()), Ok(()));
@@ -594,17 +870,10 @@ mod tests {
         }];
         let rows = attention_rows(&items, &labels, &t, 0);
         assert_eq!(rows[0].id, 7);
+        assert_eq!(rows[0].key, "attention:7");
         assert_eq!(rows[0].kind, "permiso");
         assert_eq!(rows[0].session_id, "s-web");
         assert_eq!(rows[0].session_label, "web · sesión s-web");
-
-        let mut two = items.to_vec();
-        two.push(AttentionItem {
-            id: AttentionId(8),
-            ..items[0].clone()
-        });
-        let counts = pending_by_session(&two);
-        assert_eq!(counts[&SessionId::new("s-web").unwrap()], 2);
     }
 
     fn keys(model: &VecModel<TimelineRow>) -> Vec<String> {
@@ -635,6 +904,7 @@ mod tests {
 
     fn att(id: i32) -> AttentionRow {
         AttentionRow {
+            key: format!("attention:{id}").into(),
             id,
             ..Default::default()
         }

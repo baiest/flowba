@@ -226,7 +226,7 @@ fn write_canonical(value: &Value, out: &mut String) {
     }
 }
 
-fn describe_tool(tool: &str, input: Option<&Value>) -> String {
+pub(crate) fn describe_tool(tool: &str, input: Option<&Value>) -> String {
     let field = |name: &str| {
         input
             .and_then(|i| i.get(name))
@@ -306,7 +306,7 @@ fn owned(obj: &Map<String, Value>, key: &str) -> Option<String> {
     text(obj, key).map(str::to_string)
 }
 
-fn truncate(s: &str, max: usize) -> String {
+pub(crate) fn truncate(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
         Some((cut, _)) => format!("{}…", &s[..cut]),
         None => s.to_string(),

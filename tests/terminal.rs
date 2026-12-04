@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use flowba::infrastructure::terminal::{
     ClaudeLaunch, LaunchError, claude_command_line, find_program, macos_osascript,
-    shell_single_quote,
+    shell_single_quote, with_fallback_dirs,
 };
 
 #[test]
@@ -76,4 +76,28 @@ fn programs_are_found_on_path_with_windows_extensions() {
     assert_eq!(find_program("claude", &path, None), Some(a.join("claude")));
 
     assert_eq!(find_program("nope", &path, Some(".EXE")), None::<PathBuf>);
+}
+
+#[test]
+fn fallback_dirs_find_a_claude_the_app_path_misses() {
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("claude"), "").unwrap();
+
+    let bare = std::ffi::OsString::from("");
+    assert_eq!(find_program("claude", &bare, None), None);
+
+    let path = with_fallback_dirs(&bare, Some(home.path()));
+    assert_eq!(
+        find_program("claude", &path, None),
+        Some(bin.join("claude"))
+    );
+
+    // already on PATH: not listed twice
+    let again = with_fallback_dirs(&path, Some(home.path()));
+    assert_eq!(
+        std::env::split_paths(&again).count(),
+        std::env::split_paths(&path).count()
+    );
 }

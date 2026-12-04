@@ -10,7 +10,7 @@
 //! Only validated session ids reach a command line, so stored data can never
 //! inject shell commands.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -32,17 +32,17 @@ pub enum LaunchError {
 impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidSessionId(id) => write!(f, "id de sesión no válido: {id:?}"),
+            Self::InvalidSessionId(id) => write!(f, "invalid session id: {id:?}"),
             Self::MissingFolder(dir) => {
-                write!(f, "la carpeta de la sesión ya no existe: {}", dir.display())
+                write!(
+                    f,
+                    "the session's folder no longer exists: {}",
+                    dir.display()
+                )
             }
-            Self::ClaudeNotFound => f.write_str(
-                "no se encontró el comando `claude`; instala Claude Code y vuelve a intentarlo",
-            ),
-            Self::Unsupported => {
-                f.write_str("abrir una terminal no está soportado en este sistema")
-            }
-            Self::Spawn(e) => write!(f, "no se pudo abrir la terminal: {e}"),
+            Self::ClaudeNotFound => f.write_str("the `claude` command was not found on PATH"),
+            Self::Unsupported => f.write_str("opening a terminal is not supported on this system"),
+            Self::Spawn(e) => write!(f, "could not open the terminal: {e}"),
         }
     }
 }
@@ -84,6 +84,44 @@ pub fn macos_osascript(cwd: &str, command: &str) -> String {
     )
 }
 
+/// `PATH` plus the places `claude` usually lives. An app opened from Finder or
+/// the Start menu does not get the shell's `PATH`, so on its own it would miss
+/// Claude Code installed under the user's home or Homebrew.
+pub fn with_fallback_dirs(path: &OsStr, home: Option<&Path>) -> OsString {
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+    let mut extra: Vec<PathBuf> = Vec::new();
+    if let Some(home) = home {
+        for rel in [
+            ".local/bin",
+            ".claude/local",
+            ".npm-global/bin",
+            ".volta/bin",
+            ".bun/bin",
+        ] {
+            extra.push(home.join(rel));
+        }
+    }
+    extra.push(PathBuf::from("/opt/homebrew/bin"));
+    extra.push(PathBuf::from("/usr/local/bin"));
+    for dir in extra {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string())
+}
+
+/// The search path for finding `claude` in this process.
+pub fn claude_search_path() -> OsString {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    with_fallback_dirs(
+        &std::env::var_os("PATH").unwrap_or_default(),
+        home.as_deref(),
+    )
+}
+
 /// Looks `name` up in a PATH-style list, trying each PATHEXT extension
 /// (Windows) or the bare name (elsewhere).
 pub fn find_program(name: &str, path: &OsStr, pathext: Option<&str>) -> Option<PathBuf> {
@@ -113,7 +151,7 @@ fn spawn(cwd: &Path, command: &str) -> Result<(), LaunchError> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = claude_search_path();
     let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
     if find_program("claude", &path, Some(&pathext)).is_none() {
         return Err(LaunchError::ClaudeNotFound);

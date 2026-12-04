@@ -3,11 +3,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::normalize::truncate;
 use super::observer::EventObserver;
 use super::ports::{AttentionStore, EventStore, SessionStore, StoreError};
 use super::timeline::Timeline;
 use crate::domain::{
-    AttentionKind, Event, EventKind, NewAttention, Session, SessionStatus, project_name_from_cwd,
+    AttentionKind, Event, EventKind, NewAttention, Session, SessionStatus, TitleSource,
+    project_name_from_cwd,
 };
 
 /// Subtype the normalizer gives a tool call the user cancelled (Esc).
@@ -15,6 +17,10 @@ const INTERRUPT: &str = "interrupt";
 /// How far back [`BlockDetector`] looks for the turn's last tool call.
 const BLOCK_LOOKBACK_EVENTS: usize = 50;
 const BLOCK_ERROR_MAX_CHARS: usize = 160;
+/// Claude's final message is kept up to this size (the payload has the rest).
+const LAST_MESSAGE_MAX_CHARS: usize = 2000;
+/// A session titled after its first prompt is cut to this size.
+const PROMPT_TITLE_MAX_CHARS: usize = 60;
 
 /// Keeps each session's status, project and timestamps up to date.
 pub struct SessionTracker {
@@ -45,6 +51,7 @@ impl EventObserver for SessionTracker {
                 started_at: e.occurred_at,
                 last_event_at: e.occurred_at,
                 ended_at: None,
+                digest: Default::default(),
             });
 
         if session.cwd.is_empty() && !e.cwd.is_empty() {
@@ -67,6 +74,70 @@ impl EventObserver for SessionTracker {
         };
 
         self.sessions.save(&session)
+    }
+}
+
+/// Keeps what a session is about and its latest word: the title Claude Code
+/// sends (`session_title`), the first prompt as a fallback title, and Claude's
+/// final message of each finished turn (`last_assistant_message` of `Stop`).
+/// Subscribe it after [`SessionTracker`], which creates the session. A payload
+/// without these fields is simply ignored.
+pub struct DigestRecorder {
+    sessions: Arc<dyn SessionStore>,
+}
+
+impl DigestRecorder {
+    pub fn new(sessions: Arc<dyn SessionStore>) -> Self {
+        Self { sessions }
+    }
+
+    fn text_field(payload: &serde_json::Value, key: &str) -> Option<String> {
+        let value = payload.get(key)?.as_str()?.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    }
+}
+
+impl EventObserver for DigestRecorder {
+    fn name(&self) -> &'static str {
+        "digest_recorder"
+    }
+
+    fn on_event(&self, event: &Event) -> Result<(), StoreError> {
+        let e = &event.data;
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&e.raw_json) else {
+            return Ok(());
+        };
+        if let Some(title) = Self::text_field(&payload, "session_title") {
+            self.sessions
+                .set_title(&e.session_id, &title, TitleSource::Claude, e.occurred_at)?;
+        }
+        match e.kind {
+            EventKind::PromptSubmitted => {
+                let untitled = self
+                    .sessions
+                    .get(&e.session_id)?
+                    .is_some_and(|s| s.digest.title.is_none());
+                if let Some(prompt) = Self::text_field(&payload, "prompt").filter(|_| untitled) {
+                    let first_line = prompt.lines().next().unwrap_or_default();
+                    let title = truncate(first_line, PROMPT_TITLE_MAX_CHARS);
+                    self.sessions.set_title(
+                        &e.session_id,
+                        &title,
+                        TitleSource::Prompt,
+                        e.occurred_at,
+                    )?;
+                }
+            }
+            EventKind::TurnStopped => {
+                if let Some(message) = Self::text_field(&payload, "last_assistant_message") {
+                    let message = truncate(&message, LAST_MESSAGE_MAX_CHARS);
+                    self.sessions
+                        .set_last_message(&e.session_id, &message, e.occurred_at)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 

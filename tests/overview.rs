@@ -1,0 +1,407 @@
+//! The session list: one card each, what needs the human first, searchable.
+
+mod common;
+
+use flowba::application::normalize::normalize;
+use flowba::application::overview::{
+    Activity, ActivitySummary, FinishNotifier, Need, activity_text_es, build_cards, filter_cards,
+    summarize_latest_turn,
+};
+use flowba::application::timeline::Timeline;
+use flowba::domain::{
+    AttentionId, AttentionItem, AttentionKind, Event, EventId, Session, SessionDigest, SessionId,
+    SessionStatus,
+};
+
+const T0: i64 = 1_764_758_400_000;
+const NOW: i64 = T0 + 600_000;
+
+fn sid(s: &str) -> SessionId {
+    SessionId::new(s).unwrap()
+}
+
+fn session(id: &str, project: &str, status: SessionStatus, last: i64) -> Session {
+    Session {
+        id: sid(id),
+        cwd: format!("C:\\dev\\{project}"),
+        project: project.into(),
+        status,
+        started_at: T0,
+        last_event_at: last,
+        ended_at: None,
+        digest: SessionDigest::default(),
+    }
+}
+
+fn with_message(mut s: Session, message: &str, at: i64, seen: Option<i64>) -> Session {
+    s.digest.last_message = Some(message.into());
+    s.digest.last_message_at = Some(at);
+    s.digest.seen_at = seen;
+    s
+}
+
+fn attention(
+    session: &str,
+    kind: AttentionKind,
+    message: &str,
+    resolved: Option<i64>,
+) -> AttentionItem {
+    AttentionItem {
+        id: AttentionId(1),
+        session_id: sid(session),
+        event_id: EventId(1),
+        kind,
+        message: message.into(),
+        created_at: T0,
+        resolved_at: resolved,
+    }
+}
+
+fn card_of<'a>(
+    cards: &'a [flowba::application::overview::SessionCard],
+    id: &str,
+) -> &'a flowba::application::overview::SessionCard {
+    cards.iter().find(|c| c.id.as_str() == id).unwrap()
+}
+
+#[test]
+fn what_needs_the_human_comes_first_then_by_recency() {
+    let sessions = [
+        session("idle", "a", SessionStatus::Waiting, T0 + 500_000),
+        session("work", "b", SessionStatus::Active, T0 + 400_000),
+        with_message(
+            session("fin", "c", SessionStatus::Waiting, T0 + 100_000),
+            "listo",
+            T0 + 100_000,
+            None,
+        ),
+        session("ask", "d", SessionStatus::Waiting, T0 + 50_000),
+        session("closed", "e", SessionStatus::Done, T0 + 550_000),
+    ];
+    let items = [attention(
+        "ask",
+        AttentionKind::Permission,
+        "Solicita permiso · Bash: rm x",
+        None,
+    )];
+
+    let cards = build_cards(&sessions, &Timeline::default(), &items, NOW);
+    let order: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
+    // needs you, finished unseen, working, then idle (most recent first)
+    assert_eq!(order, ["ask", "fin", "work", "closed", "idle"]);
+    assert_eq!(card_of(&cards, "ask").need, Need::WaitsForYou);
+    assert_eq!(card_of(&cards, "fin").need, Need::FinishedUnseen);
+    assert_eq!(card_of(&cards, "work").need, Need::Working);
+}
+
+#[test]
+fn headlines_say_what_each_session_needs() {
+    let sessions = [
+        session("ask", "api", SessionStatus::Waiting, T0),
+        session("stuck", "api", SessionStatus::Error, T0),
+        with_message(
+            session("fin", "api", SessionStatus::Waiting, T0),
+            "\n  Listo: 3 archivos.\nDetalle largo",
+            T0,
+            Some(T0 - 1),
+        ),
+        with_message(
+            session("seen", "api", SessionStatus::Waiting, T0),
+            "Hecho",
+            T0,
+            Some(T0 + 1),
+        ),
+        session("pause", "api", SessionStatus::Waiting, T0),
+        session("closed", "api", SessionStatus::Done, T0),
+    ];
+    let items = [
+        attention(
+            "ask",
+            AttentionKind::Permission,
+            "Solicita permiso · Bash: ls",
+            None,
+        ),
+        attention("stuck", AttentionKind::Blocked, "npm test falló", None),
+    ];
+    let cards = build_cards(&sessions, &Timeline::default(), &items, NOW);
+
+    assert_eq!(
+        card_of(&cards, "ask").headline,
+        "Te espera: Solicita permiso · Bash: ls"
+    );
+    assert_eq!(
+        card_of(&cards, "stuck").headline,
+        "Bloqueada: npm test falló"
+    );
+    assert_eq!(
+        card_of(&cards, "fin").headline,
+        "Terminó: Listo: 3 archivos."
+    );
+    assert_eq!(card_of(&cards, "seen").headline, "Lista · Hecho");
+    assert_eq!(card_of(&cards, "pause").headline, "En pausa");
+    assert_eq!(card_of(&cards, "closed").headline, "Cerrada");
+}
+
+#[test]
+fn a_working_session_shows_its_latest_activity() {
+    let mut timeline = Timeline::default();
+    let mut id = 0;
+    for raw in [
+        common::pre_edit("w", "t1", "src/a.rs"),
+        common::pre_bash("w", "t2", "cargo test"),
+    ] {
+        id += 1;
+        timeline.apply(&Event {
+            id: EventId(id),
+            data: normalize(&raw, T0 + id * 1_000).unwrap(),
+        });
+    }
+    let sessions = [session("w", "api", SessionStatus::Active, T0 + 2_000)];
+    let cards = build_cards(&sessions, &timeline, &[], NOW);
+    assert!(
+        cards[0].headline.starts_with("Trabajando · "),
+        "{}",
+        cards[0].headline
+    );
+    assert!(
+        cards[0].headline.contains("cargo test"),
+        "{}",
+        cards[0].headline
+    );
+}
+
+#[test]
+fn resolved_items_do_not_make_a_session_wait() {
+    let sessions = [session("s", "api", SessionStatus::Waiting, T0)];
+    let items = [attention("s", AttentionKind::Input, "x", Some(T0 + 1))];
+    let cards = build_cards(&sessions, &Timeline::default(), &items, NOW);
+    assert_eq!(cards[0].need, Need::Idle);
+    assert_eq!(cards[0].pending, 0);
+}
+
+#[test]
+fn pending_items_are_counted_and_the_title_falls_back() {
+    let mut titled = session("t", "api", SessionStatus::Waiting, T0);
+    titled.digest.title = Some("Arreglar login".into());
+    let sessions = [
+        titled,
+        session("abcdefghijkl", "api", SessionStatus::Waiting, T0 - 1),
+    ];
+    let items = [
+        attention("t", AttentionKind::Permission, "a", None),
+        attention("t", AttentionKind::Input, "b", None),
+    ];
+    let cards = build_cards(&sessions, &Timeline::default(), &items, NOW);
+    assert_eq!(card_of(&cards, "t").title, "Arreglar login");
+    assert_eq!(card_of(&cards, "t").pending, 2);
+    assert_eq!(card_of(&cards, "abcdefghijkl").title, "sesión abcdefgh");
+    assert_eq!(card_of(&cards, "t").ago, "hace 10 min");
+}
+
+#[test]
+fn search_ignores_case_and_accents_and_needs_every_word() {
+    let mut a = session("a", "loyall", SessionStatus::Waiting, T0);
+    a.digest.title = Some("Revisar sesión de pagos".into());
+    let b = session("b", "flowba", SessionStatus::Waiting, T0 - 1);
+    let cards = build_cards(&[a, b], &Timeline::default(), &[], NOW);
+
+    let ids = |q: &str| -> Vec<String> {
+        filter_cards(&cards, q)
+            .iter()
+            .map(|c| c.id.as_str().to_string())
+            .collect()
+    };
+    assert_eq!(ids("SESION pagos"), ["a"]);
+    assert_eq!(ids("flowba"), ["b"]);
+    assert_eq!(ids("loyall flowba"), Vec::<String>::new());
+    assert_eq!(ids("   "), ["a", "b"]);
+    assert_eq!(ids(""), ["a", "b"]);
+}
+
+#[test]
+fn the_latest_turn_is_summarised() {
+    let mut timeline = Timeline::default();
+    let mut id = 0;
+    let raws = [
+        common::prompt("s", "viejo"),
+        common::pre_edit("s", "o1", "src/old.rs"),
+        common::prompt("s", "nuevo"),
+        common::pre_edit("s", "e1", "src/a.rs"),
+        common::pre_edit("s", "e2", "src/a.rs"),
+        common::pre_edit("s", "e3", "src/b.rs"),
+        common::pre_bash("s", "b1", "cargo test"),
+        common::bash_failure("s", "b1", "cargo test", "falló"),
+    ];
+    for raw in raws {
+        id += 1;
+        timeline.apply(&Event {
+            id: EventId(id),
+            data: normalize(&raw, T0 + id * 1_000).unwrap(),
+        });
+    }
+    let s = summarize_latest_turn(&timeline, &sid("s"));
+    assert_eq!(
+        s.files_edited, 2,
+        "src/a.rs twice counts once; the old turn is not included"
+    );
+    assert_eq!(s.commands, 1);
+    assert_eq!(s.errors, 1);
+}
+
+#[test]
+fn activity_text_skips_zeros_and_pluralises() {
+    let full = ActivitySummary {
+        files_edited: 12,
+        commands: 1,
+        reads: 3,
+        errors: 2,
+    };
+    assert_eq!(
+        activity_text_es(&full),
+        "12 archivos editados · 1 comando · 3 archivos leídos · 2 errores"
+    );
+    let one = ActivitySummary {
+        files_edited: 1,
+        ..Default::default()
+    };
+    assert_eq!(activity_text_es(&one), "1 archivo editado");
+    assert_eq!(activity_text_es(&ActivitySummary::default()), "");
+}
+
+fn timeline_with_prompt(session_id: &str, at: i64) -> Timeline {
+    let mut timeline = Timeline::default();
+    timeline.apply(&Event {
+        id: EventId(1),
+        data: normalize(&common::prompt(session_id, "haz algo"), at).unwrap(),
+    });
+    timeline
+}
+
+fn finished(id: &str, at: i64) -> Session {
+    with_message(
+        session(id, "api", SessionStatus::Waiting, at),
+        "listo",
+        at,
+        None,
+    )
+}
+
+#[test]
+fn a_long_turn_that_ends_is_announced_once() {
+    let timeline = timeline_with_prompt("s", T0);
+    let mut notifier = FinishNotifier::default();
+    let working = [session("s", "api", SessionStatus::Active, T0)];
+    assert!(
+        notifier
+            .observe(&build_cards(&working, &timeline, &[], NOW), &timeline, 30)
+            .is_empty()
+    );
+
+    let done = [finished("s", T0 + 60_000)];
+    let cards = build_cards(&done, &timeline, &[], NOW);
+    let first = notifier.observe(&cards, &timeline, 30);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].took_secs, Some(60));
+    assert!(
+        notifier.observe(&cards, &timeline, 30).is_empty(),
+        "the same turn is not announced twice"
+    );
+}
+
+#[test]
+fn short_turns_and_turns_from_before_opening_do_not_nag() {
+    let timeline = timeline_with_prompt("s", T0);
+    let mut notifier = FinishNotifier::default();
+    // Already finished when Flowba opened: learned, not announced.
+    let old = [finished("s", T0 + 90_000)];
+    assert!(
+        notifier
+            .observe(&build_cards(&old, &timeline, &[], NOW), &timeline, 30)
+            .is_empty()
+    );
+
+    // A new turn that took 5 s.
+    let mut timeline = timeline;
+    timeline.apply(&Event {
+        id: EventId(2),
+        data: normalize(&common::prompt("s", "otra"), T0 + 100_000).unwrap(),
+    });
+    let quick = [finished("s", T0 + 105_000)];
+    assert!(
+        notifier
+            .observe(&build_cards(&quick, &timeline, &[], NOW), &timeline, 30)
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_turn_already_seen_is_not_announced() {
+    let timeline = timeline_with_prompt("s", T0);
+    let mut notifier = FinishNotifier::default();
+    let working = [session("s", "api", SessionStatus::Active, T0)];
+    notifier.observe(&build_cards(&working, &timeline, &[], NOW), &timeline, 30);
+    let seen = [with_message(
+        session("s", "api", SessionStatus::Waiting, T0 + 60_000),
+        "listo",
+        T0 + 60_000,
+        Some(T0 + 61_000),
+    )];
+    assert!(
+        notifier
+            .observe(&build_cards(&seen, &timeline, &[], NOW), &timeline, 30)
+            .is_empty()
+    );
+}
+
+fn activity_of_session(
+    status: SessionStatus,
+    raws: &[String],
+    items: &[AttentionItem],
+) -> Activity {
+    let mut timeline = Timeline::default();
+    for (i, raw) in raws.iter().enumerate() {
+        timeline.apply(&Event {
+            id: EventId(i as i64 + 1),
+            data: normalize(raw, T0 + i as i64 * 1000).unwrap(),
+        });
+    }
+    let sessions = [session("s", "api", status, T0)];
+    build_cards(&sessions, &timeline, items, NOW)[0].activity
+}
+
+#[test]
+fn a_card_shows_what_the_session_is_doing_as_one_icon() {
+    let working = SessionStatus::Active;
+    let edit = vec![
+        common::prompt("s", "x"),
+        common::pre_edit("s", "e1", "a.rs"),
+    ];
+    let bash = vec![common::prompt("s", "x"), common::pre_bash("s", "b1", "ls")];
+    let nothing_yet = vec![common::prompt("s", "x")];
+    assert_eq!(activity_of_session(working, &edit, &[]), Activity::Editing);
+    assert_eq!(activity_of_session(working, &bash, &[]), Activity::Running);
+    assert_eq!(
+        activity_of_session(working, &nothing_yet, &[]),
+        Activity::Thinking
+    );
+    assert_eq!(
+        activity_of_session(SessionStatus::Error, &bash, &[]),
+        Activity::Error
+    );
+
+    let ask = attention("s", AttentionKind::Permission, "x", None);
+    let blocked = attention("s", AttentionKind::Blocked, "x", None);
+    assert_eq!(
+        activity_of_session(SessionStatus::Waiting, &bash, &[ask]),
+        Activity::Waiting
+    );
+    assert_eq!(
+        activity_of_session(SessionStatus::Waiting, &bash, &[blocked]),
+        Activity::Error
+    );
+    assert_eq!(
+        activity_of_session(SessionStatus::Waiting, &bash, &[]),
+        Activity::Idle
+    );
+    assert_eq!(Activity::Editing.label_es(), "Editando");
+}
