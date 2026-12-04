@@ -7,7 +7,10 @@ use std::collections::HashMap;
 use super::normalize::truncate;
 use super::timeline::{EntryKind, EntryStatus, Timeline};
 use super::view::relative_time_es;
-use crate::domain::{AttentionItem, AttentionKind, Millis, Session, SessionId, SessionStatus};
+use crate::domain::{
+    AttentionItem, AttentionKind, Millis, Session, SessionId, SessionStatus, Worktree,
+    project_name_from_cwd,
+};
 
 const SHORT_ID_CHARS: usize = 8;
 const HEADLINE_DETAIL_MAX_CHARS: usize = 100;
@@ -117,6 +120,11 @@ pub struct SessionCard {
     pub id: SessionId,
     pub project: String,
     pub cwd: String,
+    /// The folder it is listed under: its own, or for a session on a
+    /// worktree, the repository's.
+    pub group: String,
+    /// The `flowba/...` branch it works on, when it has its own worktree.
+    pub branch: Option<String>,
     pub title: String,
     pub status: SessionStatus,
     pub need: Need,
@@ -243,6 +251,8 @@ pub fn build_cards(
                 id: s.id.clone(),
                 project: s.project.clone(),
                 cwd: s.cwd.clone(),
+                group: s.cwd.clone(),
+                branch: None,
                 title: display_title(s, timeline),
                 status: s.status,
                 need,
@@ -419,4 +429,44 @@ pub fn activity_text_es(a: &ActivitySummary) -> String {
         .map(|(n, one, many)| plural(*n, one, many))
         .collect();
     shown.join(" · ")
+}
+
+/// Lists sessions that run on a worktree under their repository (named after
+/// it) and tells which branch each one is on.
+pub fn apply_worktrees(cards: &mut [SessionCard], worktrees: &[(SessionId, Worktree)]) {
+    for (id, worktree) in worktrees {
+        // Spell the folder like the sessions already listed under it.
+        let group = cards
+            .iter()
+            .find(|c| same_folder(&c.cwd, &worktree.repo_root))
+            .map_or_else(|| native_path(&worktree.repo_root), |c| c.cwd.clone());
+        if let Some(card) = cards.iter_mut().find(|c| &c.id == id) {
+            card.project = project_name_from_cwd(&group);
+            card.group = group;
+            card.branch = Some(worktree.branch.clone());
+        }
+    }
+}
+
+/// Two spellings of one folder (`C:/dev/app` from git, `C:\dev\app` from
+/// Claude Code, any case on Windows).
+pub fn same_folder(a: &str, b: &str) -> bool {
+    let norm = |p: &str| {
+        let unified = p.replace('\\', "/");
+        let trimmed = unified.trim_end_matches('/');
+        if cfg!(windows) {
+            trimmed.to_lowercase()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    norm(a) == norm(b)
+}
+
+fn native_path(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.to_string()
+    }
 }

@@ -10,7 +10,7 @@ use flowba::application::normalize::normalize;
 use flowba::application::ports::{AppendOutcome, AttentionStore, EventStore, SessionStore};
 use flowba::domain::{
     AttentionKind, EventId, NewAttention, NewEvent, Session, SessionId, SessionOptions,
-    SessionStatus, TitleSource,
+    SessionStatus, TitleSource, Worktree,
 };
 use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
@@ -174,6 +174,31 @@ fn session_store_contract(store: Arc<dyn SessionStore>) {
         "options go too"
     );
     assert_eq!(store.list().unwrap().len(), 2);
+}
+
+fn session_worktree_contract(store: Arc<dyn SessionStore>) {
+    let w = |n: &str| Worktree {
+        repo_root: "C:/dev/app".into(),
+        path: format!("C:/wt/app-1234/{n}"),
+        branch: format!("flowba/{n}"),
+        base: "main".into(),
+    };
+    assert!(store.worktree(&sid("a")).unwrap().is_none());
+    store.save_worktree(&sid("b"), &w("b")).unwrap();
+    store.save_worktree(&sid("a"), &w("a")).unwrap();
+    assert_eq!(store.worktree(&sid("a")).unwrap(), Some(w("a")));
+    assert_eq!(
+        store.worktrees().unwrap(),
+        vec![(sid("a"), w("a")), (sid("b"), w("b"))]
+    );
+    assert!(store.delete_worktree(&sid("a")).unwrap());
+    assert!(!store.delete_worktree(&sid("a")).unwrap(), "already gone");
+    assert_eq!(store.worktrees().unwrap().len(), 1);
+
+    // Forgetting the session forgets its worktree record too.
+    store.save(&session("b", T0, SessionStatus::Done)).unwrap();
+    store.delete(&sid("b")).unwrap();
+    assert!(store.worktree(&sid("b")).unwrap().is_none());
 }
 
 fn session_options_contract(store: Arc<dyn SessionStore>) {
@@ -400,6 +425,16 @@ fn memory_session_store() {
 #[test]
 fn memory_session_options() {
     session_options_contract(Arc::new(InMemorySessionStore::default()));
+}
+
+#[test]
+fn memory_session_worktrees() {
+    session_worktree_contract(Arc::new(InMemorySessionStore::default()));
+}
+
+#[test]
+fn sqlite_session_worktrees() {
+    session_worktree_contract(Arc::new(SqliteStore::open_in_memory().unwrap()));
 }
 
 #[test]

@@ -81,6 +81,17 @@ fn new_sessions_reuse_the_last_options_picked() {
 }
 
 #[test]
+fn sessions_get_their_own_branch_unless_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preferences.json");
+    assert!(Preferences::load(&path).isolate_sessions());
+    let mut prefs = Preferences::load(&path);
+    prefs.set_isolate_sessions(false);
+    prefs.save().unwrap();
+    assert!(!Preferences::load(&path).isolate_sessions());
+}
+
+#[test]
 fn preferences_default_on_and_keep_unknown_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("nested").join("preferences.json");

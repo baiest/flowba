@@ -10,6 +10,7 @@ use flowba::application::live::{LiveState, PermissionPrompt, Subagent};
 use flowba::application::ports::{AgentControl, AgentHost, HostError, SessionStore};
 use flowba::domain::{
     AgentEvent, EFFORTS, MODELS, PERMISSION_MODES, PermissionAnswer, SessionId, SessionOptions,
+    Worktree,
 };
 
 struct Entry {
@@ -20,6 +21,8 @@ struct Entry {
     events: Receiver<AgentEvent>,
     state: LiveState,
     options: SessionOptions,
+    /// Made for a new session; recorded once Claude names the session.
+    worktree: Option<Worktree>,
 }
 
 impl Entry {
@@ -95,8 +98,14 @@ impl LiveSessions {
         }
     }
 
-    /// Starts a new conversation in `cwd`; returns the key to select it by.
-    pub fn start(&self, cwd: &Path, options: SessionOptions) -> Result<String, HostError> {
+    /// Starts a new conversation in `cwd` (the worktree's folder when there
+    /// is one); returns the key to select it by.
+    pub fn start(
+        &self,
+        cwd: &Path,
+        options: SessionOptions,
+        worktree: Option<Worktree>,
+    ) -> Result<String, HostError> {
         let options = options.sanitized();
         let handle = self.host.start(cwd, None, &options)?;
         let local = format!("new-{}", self.next.get());
@@ -108,6 +117,7 @@ impl LiveSessions {
             events: handle.events,
             state: LiveState::default(),
             options,
+            worktree,
         });
         Ok(local)
     }
@@ -149,6 +159,7 @@ impl LiveSessions {
             events: handle.events,
             state: LiveState::for_session(session.clone()),
             options,
+            worktree: None,
         });
         Ok(())
     }
@@ -163,6 +174,15 @@ impl LiveSessions {
                     AgentEvent::Started { session } => {
                         named.push((entry.local.clone(), session.clone()));
                         self.remember(session, &entry.options);
+                        if let Some(worktree) = entry.worktree.take()
+                            && let Err(e) = self.store.save_worktree(session, &worktree)
+                        {
+                            crate::log_error(format!(
+                                "cannot record the worktree of {}: {}",
+                                session.as_str(),
+                                e.message()
+                            ));
+                        }
                     }
                     AgentEvent::ModeChanged { mode }
                         if *mode != entry.options.mode

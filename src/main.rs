@@ -23,16 +23,19 @@ use flowba::application::live::PermissionPrompt;
 use flowba::application::observer::EventBus;
 use flowba::application::observers::TimelineFeed;
 use flowba::application::overview::{
-    Activity, FinishNotifier, Need, SessionCard, build_cards, filter_cards, summarize_latest_turn,
+    Activity, FinishNotifier, Need, SessionCard, apply_worktrees, build_cards, filter_cards,
+    summarize_latest_turn,
 };
 use flowba::application::poller::StorePoller;
-use flowba::application::ports::{AttentionStore, Clock, EventStore, SessionStore};
+use flowba::application::ports::{
+    AttentionStore, Clock, EventStore, SessionStore, WorktreeManager,
+};
 use flowba::application::timeline::Timeline;
 use flowba::application::titles::{
     TITLE_MAX_CHARS, TitleRefresher, TitleRequest, generate_and_store,
 };
 use flowba::domain::{
-    AttentionId, AttentionItem, PermissionAnswer, Session, SessionId, TitleSource,
+    AttentionId, AttentionItem, PermissionAnswer, Session, SessionId, TitleSource, Worktree,
 };
 use flowba::infrastructure::claude_host::ClaudeHost;
 use flowba::infrastructure::claude_titles::ClaudeTitleGenerator;
@@ -42,6 +45,7 @@ use flowba::infrastructure::error_log::{
     self, APP_LOG_FILE, CLAUDE_LOG_FILE, ErrorLog, panic_message, panic_report,
 };
 use flowba::infrastructure::git_changes::GitChanges;
+use flowba::infrastructure::git_worktrees::GitWorktrees;
 use flowba::infrastructure::github_releases::GitHubReleases;
 use flowba::infrastructure::hook_setup::{HookSetup, HookState, shipped_hook};
 use flowba::infrastructure::memory::{
@@ -136,6 +140,9 @@ struct Screen {
     prefs_path: PathBuf,
     finishes: RefCell<FinishNotifier>,
     changes: Arc<dyn ChangeSource>,
+    worktrees: Arc<dyn WorktreeManager>,
+    /// Where session worktrees are checked out (`data_dir/worktrees`).
+    worktrees_dir: PathBuf,
     /// The answer of the running `git diff`, if any.
     changes_rx: RefCell<Option<Receiver<ChangesResult>>>,
     change_data: RefCell<Vec<FileChange>>,
@@ -385,6 +392,11 @@ impl Screen {
 
     /// "+" on a project: a new Claude Code session in its folder.
     fn new_session(&self, cwd: &Path) {
+        self.start_session(cwd, true);
+    }
+
+    /// `isolate`: may get its own worktree (never for the scratch folder).
+    fn start_session(&self, cwd: &Path, isolate: bool) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -396,30 +408,149 @@ impl Screen {
             );
             return;
         }
-        let defaults = Preferences::load(&self.prefs_path).session_defaults();
-        match self.live.start(cwd, defaults) {
+        let prefs = Preferences::load(&self.prefs_path);
+        let (worktree, isolation_note) = if isolate {
+            self.isolate(cwd, &prefs)
+        } else {
+            (None, String::new())
+        };
+        let run_in = worktree
+            .as_ref()
+            .map_or_else(|| cwd.to_path_buf(), |w| PathBuf::from(&w.path));
+        match self
+            .live
+            .start(&run_in, prefs.session_defaults(), worktree.clone())
+        {
             Ok(key) => {
                 app.set_continue_warning("".into());
                 app.set_delete_warning("".into());
+                app.set_worktree_warning("".into());
                 app.set_show_activity(false);
                 app.set_renaming(false);
                 app.set_selected_session(key.into());
+                let place = match &worktree {
+                    Some(w) => format!("{} (rama {})", cwd.display(), w.branch),
+                    None => cwd.display().to_string(),
+                };
                 show_launch(
                     &app,
-                    format!(
-                        "Sesión nueva en {}. Escribe tu primer mensaje.",
-                        cwd.display()
-                    ),
-                    true,
+                    format!("Sesión nueva en {place}. Escribe tu primer mensaje.{isolation_note}"),
+                    isolation_note.is_empty(),
                 );
                 self.refresh(true);
             }
+            Err(e) => {
+                // Nothing will use the branch: take it back.
+                if let Some(w) = &worktree
+                    && let Err(err) = self.worktrees.remove(w, true)
+                {
+                    log_error(format!("cannot remove unused worktree {}: {err}", w.path));
+                }
+                show_launch(
+                    &app,
+                    format!("No se pudo abrir Claude Code: {}", gui::es_host_error(&e)),
+                    false,
+                );
+            }
+        }
+    }
+
+    /// A worktree + branch for a new session in `cwd`, when that is on and
+    /// `cwd` is in a git repository. When it fails the session still starts,
+    /// in `cwd`, and the note says why.
+    fn isolate(&self, cwd: &Path, prefs: &Preferences) -> (Option<Worktree>, String) {
+        if !prefs.isolate_sessions() || self.worktrees.repo_root(cwd).is_none() {
+            return (None, String::new());
+        }
+        let name = Local::now().format("%Y%m%d-%H%M%S").to_string();
+        match self.worktrees.create(cwd, &self.worktrees_dir, &name) {
+            Ok(w) => (Some(w), String::new()),
+            Err(e) => {
+                log_error(format!(
+                    "cannot create a worktree in {}: {e}",
+                    cwd.display()
+                ));
+                (
+                    None,
+                    format!(
+                        " No se pudo crear su rama ({}); trabaja en la carpeta del proyecto.",
+                        gui::es_worktree_error(&e)
+                    ),
+                )
+            }
+        }
+    }
+
+    /// "Eliminar rama": stops the session, removes its worktree folder and
+    /// deletes its branch. Asks first when that would lose work.
+    fn remove_worktree(&self, confirmed: bool) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let Ok(id) = SessionId::new(app.get_selected_session().as_str()) else {
+            return;
+        };
+        let worktree = match self.sessions.worktree(&id) {
+            Ok(Some(w)) => w,
+            Ok(None) => return,
+            Err(e) => {
+                show_launch(
+                    &app,
+                    format!("No se pudo leer la rama: {}", e.message()),
+                    false,
+                );
+                return;
+            }
+        };
+        if !confirmed {
+            match self.worktrees.status(&worktree) {
+                Ok(status) if !status.is_clean() => {
+                    app.set_worktree_warning(gui::worktree_warning(&worktree, status).into());
+                    return;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    app.set_worktree_warning(
+                        format!(
+                            "No se pudo revisar la rama {} ({}). ¿Eliminarla igual?",
+                            worktree.branch,
+                            gui::es_worktree_error(&e)
+                        )
+                        .into(),
+                    );
+                    return;
+                }
+            }
+        }
+        app.set_worktree_warning("".into());
+        // Claude must not keep working in a folder that is going away.
+        self.live.stop(id.as_str());
+        match self.worktrees.remove(&worktree, true) {
+            Ok(()) => {
+                if let Err(e) = self.sessions.delete_worktree(&id) {
+                    log_error(format!(
+                        "cannot forget the worktree of {}: {}",
+                        id.as_str(),
+                        e.message()
+                    ));
+                }
+                show_launch(
+                    &app,
+                    format!("Rama {} y su carpeta eliminadas.", worktree.branch),
+                    true,
+                );
+            }
             Err(e) => show_launch(
                 &app,
-                format!("No se pudo abrir Claude Code: {}", gui::es_host_error(&e)),
+                format!(
+                    "No se pudo eliminar la rama {}: {}",
+                    worktree.branch,
+                    gui::es_worktree_error(&e)
+                ),
                 false,
             ),
         }
+        self.refresh(true);
     }
 
     /// "Elegir carpeta…": the system folder dialog, then a new session.
@@ -454,7 +585,8 @@ impl Screen {
             );
             return;
         }
-        self.new_session(&dir);
+        // A scratch folder: nothing there to keep apart.
+        self.start_session(&dir, false);
     }
 
     /// "Eliminar": asks first, then forgets the selected session in the
@@ -464,11 +596,19 @@ impl Screen {
             return;
         };
         let selected = app.get_selected_session().to_string();
+        let worktree = SessionId::new(selected.as_str())
+            .ok()
+            .and_then(|id| self.sessions.worktree(&id).ok().flatten());
         if !confirmed {
             let sessions = self.sessions.list().unwrap_or_default();
-            let warning = gui::delete_warning(&sessions, &self.labels.borrow(), &selected);
+            let mut warning = gui::delete_warning(&sessions, &self.labels.borrow(), &selected)
+                .unwrap_or_default();
+            if let Some(w) = &worktree {
+                let status = self.worktrees.status(w).unwrap_or_default();
+                warning.push_str(&gui::delete_branch_note(w, status));
+            }
             app.set_continue_warning("".into());
-            app.set_delete_warning(warning.unwrap_or_default().into());
+            app.set_delete_warning(warning.into());
             return;
         }
         app.set_delete_warning("".into());
@@ -477,6 +617,12 @@ impl Screen {
         };
         // A session Flowba runs must not outlive its deletion.
         self.live.stop(id.as_str());
+        // Nor its branch: nothing in Flowba would point to it anymore.
+        if let Some(w) = &worktree
+            && let Err(e) = self.worktrees.remove(w, true)
+        {
+            log_error(format!("cannot remove the worktree {}: {e}", w.path));
+        }
         match forget_session(&*self.events, &*self.sessions, &*self.attention, &id) {
             Ok(_) => {
                 if let Ok(mut timeline) = self.timeline.lock() {
@@ -552,6 +698,11 @@ impl Screen {
             Vec::new()
         });
         let mut cards = build_cards(&sessions, &timeline, &pending, now);
+        let worktrees = self.sessions.worktrees().unwrap_or_else(|e| {
+            problems.push(e.message().to_string());
+            Vec::new()
+        });
+        apply_worktrees(&mut cards, &worktrees);
         self.mark_selected_seen(&app, &mut cards, now);
         gui::sync_attention(
             &self.inbox,
@@ -629,6 +780,11 @@ impl Screen {
         app.set_detail_headline(card.map(|c| c.headline.clone()).unwrap_or_default().into());
         app.set_detail_title(card.map(|c| c.title.clone()).unwrap_or_default().into());
         app.set_detail_cwd(card.map(|c| c.cwd.clone()).unwrap_or_default().into());
+        app.set_detail_branch(
+            card.and_then(|c| c.branch.clone())
+                .unwrap_or_default()
+                .into(),
+        );
         let count = |n: Option<u32>| i32::try_from(n.unwrap_or(0)).unwrap_or(i32::MAX);
         app.set_detail_edits(count(summary.map(|s| s.files_edited)));
         app.set_detail_commands(count(summary.map(|s| s.commands)));
@@ -956,6 +1112,8 @@ fn main() -> Result<(), slint::PlatformError> {
         prefs_path: data.join(PREFERENCES_FILE),
         finishes: RefCell::default(),
         changes: Arc::new(GitChanges),
+        worktrees: Arc::new(GitWorktrees),
+        worktrees_dir: data.join("worktrees"),
         changes_rx: RefCell::default(),
         change_data: RefCell::default(),
         perm_lines: Rc::new(VecModel::default()),
@@ -1056,6 +1214,24 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             screen.refresh(false);
         }
+    });
+    app.set_isolate_sessions(Preferences::load(&screen.prefs_path).isolate_sessions());
+    app.on_set_isolate_sessions({
+        let screen = screen.clone();
+        move |on| {
+            let mut prefs = Preferences::load(&screen.prefs_path);
+            prefs.set_isolate_sessions(on);
+            if let Err(e) = prefs.save() {
+                log_error(format!("cannot save preferences: {e}"));
+            }
+            if let Some(app) = screen.app.upgrade() {
+                app.set_isolate_sessions(on);
+            }
+        }
+    });
+    app.on_remove_worktree({
+        let screen = screen.clone();
+        move |confirmed| screen.remove_worktree(confirmed)
     });
     app.on_set_live_option({
         let screen = screen.clone();

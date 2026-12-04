@@ -148,6 +148,19 @@ Start a **new** Claude Code session in the test project.
 - [ ] **Cambios** on a session in a git folder lists the changed and new files;
       picking one shows green additions, red removals and line numbers. In a
       folder without git it says so instead of failing.
+- [ ] **Nueva sesión** in a git folder: the note names a `flowba/…` branch,
+      the session shows a **⑂** tag and stays under its project in the
+      sidebar; `git worktree list` in the repo shows the new folder, and the
+      main checkout has no new untracked files.
+- [ ] Two new sessions in the same repo get different branches and folders.
+- [ ] **Eliminar rama** on a session with no changes removes the folder and
+      the branch at once. With an uncommitted file or an unmerged commit it
+      warns first; **Cancelar** keeps everything, **Eliminar rama igual**
+      removes it.
+- [ ] **Eliminar** a session that has a branch: the warning mentions it, and
+      confirming removes the branch too.
+- [ ] Untick **Rama propia (worktree)** in the new-session menu: the next
+      session works in the project folder itself; the choice is remembered.
 
 ## 10. Persistence and robustness
 - [ ] Close and reopen Flowba: the history is still there.

@@ -13,7 +13,7 @@ use crate::application::ports::{
 use crate::domain::{
     AttentionId, AttentionItem, AttentionKind, Event, EventId, EventKind, Millis, NewAttention,
     NewEvent, Origin, Session, SessionDigest, SessionId, SessionOptions, SessionStatus,
-    TitleSource,
+    TitleSource, Worktree,
 };
 
 /// Ordered schema migrations; index + 1 is the resulting `user_version`.
@@ -79,6 +79,16 @@ CREATE TABLE session_options (
     model      TEXT NOT NULL DEFAULT '',
     effort     TEXT NOT NULL DEFAULT '',
     mode       TEXT NOT NULL DEFAULT 'default'
+);
+"#,
+    // 4: the worktree + branch each session works on (beta.5).
+    r#"
+CREATE TABLE session_worktrees (
+    session_id TEXT PRIMARY KEY,
+    repo_root  TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    branch     TEXT NOT NULL,
+    base       TEXT NOT NULL
 );
 "#,
 ];
@@ -305,6 +315,15 @@ fn digest_from_row(row: &Row<'_>) -> rusqlite::Result<SessionDigest> {
 
 const SESSION_COLUMNS: &str = "id, cwd, project, status, started_at, last_event_at, ended_at,      title, title_source, title_updated_at, last_message, last_message_at, seen_at";
 
+fn worktree_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Worktree> {
+    Ok(Worktree {
+        repo_root: r.get(0)?,
+        path: r.get(1)?,
+        branch: r.get(2)?,
+        base: r.get(3)?,
+    })
+}
+
 impl SessionStore for SqliteStore {
     fn get(&self, id: &SessionId) -> StoreResult<Option<Session>> {
         let conn = self.conn()?;
@@ -352,6 +371,10 @@ impl SessionStore for SqliteStore {
             "DELETE FROM session_options WHERE session_id = ?1",
             params![id.as_str()],
         )?;
+        conn.execute(
+            "DELETE FROM session_worktrees WHERE session_id = ?1",
+            params![id.as_str()],
+        )?;
         let removed = conn.execute("DELETE FROM sessions WHERE id = ?1", params![id.as_str()])?;
         Ok(removed == 1)
     }
@@ -371,6 +394,52 @@ impl SessionStore for SqliteStore {
                 },
             )
             .optional()?)
+    }
+
+    fn worktree(&self, id: &SessionId) -> StoreResult<Option<Worktree>> {
+        Ok(self
+            .conn()?
+            .query_row(
+                "SELECT repo_root, path, branch, base FROM session_worktrees WHERE session_id = ?1",
+                params![id.as_str()],
+                worktree_from_row,
+            )
+            .optional()?)
+    }
+
+    fn worktrees(&self) -> StoreResult<Vec<(SessionId, Worktree)>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT repo_root, path, branch, base, session_id FROM session_worktrees              ORDER BY session_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let id: String = r.get(4)?;
+            Ok((id, worktree_from_row(r)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, worktree) = row?;
+            if let Ok(id) = SessionId::new(id) {
+                out.push((id, worktree));
+            }
+        }
+        Ok(out)
+    }
+
+    fn save_worktree(&self, id: &SessionId, w: &Worktree) -> StoreResult<()> {
+        self.conn()?.execute(
+            "INSERT INTO session_worktrees (session_id, repo_root, path, branch, base)              VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(session_id) DO UPDATE SET              repo_root = excluded.repo_root, path = excluded.path,              branch = excluded.branch, base = excluded.base",
+            params![id.as_str(), w.repo_root, w.path, w.branch, w.base],
+        )?;
+        Ok(())
+    }
+
+    fn delete_worktree(&self, id: &SessionId) -> StoreResult<bool> {
+        let removed = self.conn()?.execute(
+            "DELETE FROM session_worktrees WHERE session_id = ?1",
+            params![id.as_str()],
+        )?;
+        Ok(removed == 1)
     }
 
     fn save_options(&self, id: &SessionId, options: &SessionOptions) -> StoreResult<()> {

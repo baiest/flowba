@@ -8,6 +8,7 @@ pub mod clock;
 pub mod desktop;
 pub mod error_log;
 pub mod git_changes;
+pub mod git_worktrees;
 pub mod github_releases;
 pub mod hook_setup;
 pub mod memory;
