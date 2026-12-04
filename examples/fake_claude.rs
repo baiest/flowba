@@ -8,6 +8,9 @@
 //! * contains "editar": asks permission to Edit `demo.txt`, then applies the
 //!   edit if allowed.
 //! * contains "largo": answers slowly, so an interrupt can cut it.
+//! * contains "pasos": keeps a two-step plan with TaskCreate/TaskUpdate, which
+//!   like the real headless one it only has when started with
+//!   `CLAUDE_CODE_ENABLE_TODO_TOOLS`.
 //! * anything else: answers "Hola desde el Claude falso".
 
 use std::io::{BufRead, Write};
@@ -137,6 +140,13 @@ fn main() {
     // The real one starts its hooks before the first message.
     hooks.fire("SessionStart", json!({ "source": "startup" }));
 
+    // Real `claude -p` leaves the step-list tools out unless told otherwise.
+    let task_tools = std::env::var_os("CLAUDE_CODE_ENABLE_TODO_TOOLS").is_some();
+    let mut tools = vec!["Edit", "Write", "Bash"];
+    if task_tools {
+        tools.extend(["TaskCreate", "TaskUpdate"]);
+    }
+
     let inbox = spawn_reader();
     let mut named = false;
     let mut turn = 0u32;
@@ -149,7 +159,7 @@ fn main() {
         if !named {
             named = true;
             emit(&json!({"type": "system", "subtype": "init", "cwd": cwd,
-                         "session_id": session, "tools": ["Edit", "Write", "Bash"]}));
+                         "session_id": session, "tools": tools}));
         }
         hooks.fire("UserPromptSubmit", json!({ "prompt": text }));
         let say = |s: &str| {
@@ -179,7 +189,52 @@ fn main() {
             continue;
         }
 
-        if text.contains("rama") {
+        if text.contains("pasos") {
+            if task_tools {
+                // Shaped like Claude Code 2.1.336's: each call, then its
+                // result with `tool_use_result`; the hook hears them too.
+                let call = |n: u32, tool: &str, input: Value, result: Value| {
+                    let id = format!("toolu_plan_{turn}_{n}");
+                    emit(&json!({"type": "assistant", "session_id": session,
+                        "parent_tool_use_id": null, "message": {"role": "assistant",
+                        "content": [{"type": "tool_use", "id": id, "name": tool,
+                                     "input": input}]}}));
+                    emit(&json!({"type": "user", "session_id": session,
+                        "parent_tool_use_id": null, "message": {"role": "user",
+                        "content": [{"tool_use_id": id, "type": "tool_result",
+                                     "content": "ok"}]},
+                        "tool_use_result": result}));
+                    hooks.fire(
+                        "PostToolUse",
+                        json!({"tool_name": tool, "tool_input": input,
+                               "tool_response": result, "tool_use_id": id}),
+                    );
+                };
+                for (n, subject) in [(1, "Crear a.txt"), (2, "Crear b.txt")] {
+                    call(
+                        n,
+                        "TaskCreate",
+                        json!({"subject": subject, "description": subject}),
+                        json!({"task": {"id": n.to_string(), "subject": subject}}),
+                    );
+                }
+                call(
+                    3,
+                    "TaskUpdate",
+                    json!({"taskId": "1", "status": "completed"}),
+                    json!({"success": true, "taskId": "1", "updatedFields": ["status"]}),
+                );
+                call(
+                    4,
+                    "TaskUpdate",
+                    json!({"taskId": "2", "status": "in_progress"}),
+                    json!({"success": true, "taskId": "2", "updatedFields": ["status"]}),
+                );
+                say("Plan en marcha");
+            } else {
+                say("Sin herramientas de tareas");
+            }
+        } else if text.contains("rama") {
             // EnterWorktree, shaped like Claude Code 2.1.336's: the tool call
             // and a result that carries the new folder and branch. Nothing is
             // created on disk.

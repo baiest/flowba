@@ -10,7 +10,7 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use super::claude_stream::{
-    diagnose_line, effort_line, interrupt_line, launch_args, model_line, parse_line,
+    StreamReader, diagnose_line, effort_line, interrupt_line, launch_args, launch_env, model_line,
     permission_line, permission_mode_line, user_message_line,
 };
 use super::error_log::ErrorLog;
@@ -49,6 +49,7 @@ impl AgentHost for ClaudeHost {
 
         let mut command = Command::new(claude);
         command.args(launch_args(resume, options, isolate));
+        command.envs(launch_env(|key| std::env::var_os(key).is_some()));
         command
             .current_dir(cwd)
             .stdin(Stdio::piped())
@@ -88,8 +89,9 @@ impl AgentHost for ClaudeHost {
         let (tx, rx) = channel();
         let log = self.log.clone();
         std::thread::spawn(move || {
+            let mut reader = StreamReader::default();
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let events = parse_line(&line);
+                let events = reader.read(&line);
                 let failed_turn = events
                     .iter()
                     .any(|e| matches!(e, AgentEvent::TurnEnded { ok: false, .. }));

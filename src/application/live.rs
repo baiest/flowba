@@ -230,8 +230,11 @@ impl LiveState {
                 }
                 self.failed = !ok;
             }
-            // The options live with the process (see `LiveSessions`).
-            AgentEvent::ModeChanged { .. } | AgentEvent::WorktreeEntered { .. } => {}
+            // The options live with the process (see `LiveSessions`), the
+            // plan with the timeline.
+            AgentEvent::ModeChanged { .. }
+            | AgentEvent::WorktreeEntered { .. }
+            | AgentEvent::PlanToolDone { .. } => {}
             AgentEvent::Exited => {
                 self.busy = false;
                 self.tool = None;

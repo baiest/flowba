@@ -38,6 +38,32 @@ impl Entry {
     }
 }
 
+/// What a live session tells about its step list, for the timeline's plans
+/// (see `Timeline::new_request` and `Timeline::apply_plan_call`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlanNews {
+    /// Flowba sent the session a new request.
+    NewRequest(SessionId),
+    /// A call of a step-list tool went through.
+    Call {
+        session: SessionId,
+        id: String,
+        tool: String,
+        input: serde_json::Value,
+        response: Option<serde_json::Value>,
+    },
+}
+
+/// What [`LiveSessions::pump`] took in.
+#[derive(Debug, Default)]
+pub struct Pumped {
+    /// `(local key, session id)` of sessions Claude Code just named, so a
+    /// selection can follow.
+    pub named: Vec<(String, SessionId)>,
+    /// In the order it happened.
+    pub plans: Vec<PlanNews>,
+}
+
 /// What the detail view needs to know about a live session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveView {
@@ -88,6 +114,8 @@ pub struct LiveSessions {
     store: Arc<dyn SessionStore>,
     entries: RefCell<Vec<Entry>>,
     next: Cell<u32>,
+    /// Plan news not yet handed out by `pump`.
+    plans: RefCell<Vec<PlanNews>>,
 }
 
 impl LiveSessions {
@@ -97,6 +125,7 @@ impl LiveSessions {
             store,
             entries: RefCell::default(),
             next: Cell::new(1),
+            plans: RefCell::default(),
         }
     }
 
@@ -167,13 +196,30 @@ impl LiveSessions {
         Ok(())
     }
 
-    /// Takes in what the processes reported. Returns `(local key, session id)`
-    /// for sessions Claude Code just named, so a selection can follow.
-    pub fn pump(&self) -> Vec<(String, SessionId)> {
+    /// Takes in what the processes reported.
+    pub fn pump(&self) -> Pumped {
         let mut named = Vec::new();
+        let mut plans = self.plans.borrow_mut();
         for entry in self.entries.borrow_mut().iter_mut() {
             while let Ok(event) = entry.events.try_recv() {
                 match &event {
+                    AgentEvent::PlanToolDone {
+                        id,
+                        tool,
+                        input,
+                        response,
+                    } => {
+                        if let Some(session) = &entry.state.session {
+                            let json = |text: &str| serde_json::from_str(text).ok();
+                            plans.push(PlanNews::Call {
+                                session: session.clone(),
+                                id: id.clone(),
+                                tool: tool.clone(),
+                                input: json(input).unwrap_or_default(),
+                                response: response.as_deref().and_then(json),
+                            });
+                        }
+                    }
                     AgentEvent::Started { session } => {
                         named.push((entry.local.clone(), session.clone()));
                         self.remember(session, &entry.options);
@@ -231,7 +277,10 @@ impl LiveSessions {
                 entry.state.apply(&event);
             }
         }
-        named
+        Pumped {
+            named,
+            plans: std::mem::take(&mut plans),
+        }
     }
 
     /// Stores a session's options; a failure only costs the next resume them.
@@ -270,6 +319,11 @@ impl LiveSessions {
             .ok_or(HostError::Closed)?;
         entry.control.send(text)?;
         entry.state.begin_turn();
+        if let Some(session) = &entry.state.session {
+            self.plans
+                .borrow_mut()
+                .push(PlanNews::NewRequest(session.clone()));
+        }
         Ok(())
     }
 

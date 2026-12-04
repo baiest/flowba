@@ -842,9 +842,28 @@ impl Screen {
         self.forget_naming_calls(&mut sessions, &mut timeline);
         self.poll_changes(&app);
         self.keep_changes_fresh(&app);
-        for (local, session) in self.live.pump() {
+        let pumped = self.live.pump();
+        for (local, session) in pumped.named {
             if app.get_selected_session() == local.as_str() {
                 app.set_selected_session(session.as_str().into());
+            }
+        }
+        // Hosted sessions report their plan in their own output too, so it
+        // shows without the hook (the timeline skips calls it already has).
+        for news in pumped.plans {
+            match news {
+                live::PlanNews::NewRequest(session) => {
+                    timeline.new_request(&session);
+                }
+                live::PlanNews::Call {
+                    session,
+                    id,
+                    tool,
+                    input,
+                    response,
+                } => {
+                    timeline.apply_plan_call(&session, Some(&id), &tool, &input, response.as_ref());
+                }
             }
         }
         let labels = gui::session_labels(&sessions, &timeline);

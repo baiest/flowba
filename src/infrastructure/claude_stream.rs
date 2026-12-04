@@ -1,10 +1,75 @@
 //! Claude Code's `stream-json` wire format (see `docs/claude-stream-protocol.md`)
 //! as [`AgentEvent`]s, and the lines Flowba writes back.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use crate::application::normalize::describe_tool;
+use crate::application::plan::is_plan_tool;
 use crate::domain::{AgentEvent, PermissionAnswer, SessionId, SessionOptions};
+
+/// Reads one child's stdout: [`parse_line`], plus the plan tools' calls
+/// once they finish ([`AgentEvent::PlanToolDone`]), which needs the call's
+/// input from one line and its result from a later one.
+#[derive(Debug, Default)]
+pub struct StreamReader {
+    /// Plan tool calls waiting for their result: id -> (tool, input).
+    pending: HashMap<String, (String, Value)>,
+}
+
+impl StreamReader {
+    pub fn read(&mut self, line: &str) -> Vec<AgentEvent> {
+        let mut events = parse_line(line);
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return events;
+        };
+        // Only the main agent's plan is the session's.
+        if !v["parent_tool_use_id"].is_null() {
+            return events;
+        }
+        match v["type"].as_str() {
+            Some("assistant") => {
+                for b in blocks(&v).filter(|b| b["type"] == "tool_use") {
+                    if let (Some(id), Some(tool)) = (b["id"].as_str(), b["name"].as_str())
+                        && is_plan_tool(tool)
+                    {
+                        self.pending
+                            .insert(id.to_string(), (tool.to_string(), b["input"].clone()));
+                    }
+                }
+            }
+            Some("user") => {
+                let results: Vec<&Value> =
+                    blocks(&v).filter(|b| b["type"] == "tool_result").collect();
+                // `tool_use_result` is the structured result of the line's
+                // only call; with several it cannot be told apart.
+                let response = (results.len() == 1)
+                    .then(|| &v["tool_use_result"])
+                    .filter(|r| r.is_object());
+                for b in results {
+                    let Some((tool, input)) = b["tool_use_id"]
+                        .as_str()
+                        .and_then(|id| self.pending.remove(id))
+                    else {
+                        continue;
+                    };
+                    if b["is_error"] == true {
+                        continue;
+                    }
+                    events.push(AgentEvent::PlanToolDone {
+                        id: b["tool_use_id"].as_str().unwrap_or_default().to_string(),
+                        tool,
+                        input: input.to_string(),
+                        response: response.map(Value::to_string),
+                    });
+                }
+            }
+            _ => {}
+        }
+        events
+    }
+}
 
 /// The events one stdout line carries (none for lines Flowba ignores).
 pub fn parse_line(line: &str) -> Vec<AgentEvent> {
@@ -233,6 +298,26 @@ pub fn permission_line(
 /// Told to a session that should keep its code changes on a branch of its
 /// own: Claude names it after the task, when it starts changing code.
 pub const ISOLATION_PROMPT: &str = "Other sessions may be working on this same repository at the same time. Before your first change to any file in it (editing, creating or deleting files, or a command that changes them or git state), call the EnterWorktree tool with a short kebab-case name that says what the task is (for example fix-login-timeout), and make all changes there. Do not do it for questions, reading or exploring code. If you are already in a worktree, keep using it.";
+
+/// Environment a Flowba-run `claude` starts with, on top of Flowba's own.
+///
+/// Headless Claude Code (`-p`) leaves out the step-list tools (`TaskCreate`,
+/// `TaskUpdate`...), so its cards would never show a plan.
+/// `CLAUDE_CODE_ENABLE_TODO_TOOLS` turns them back on and keeps the rest of
+/// the default tool set (verified with 2.1.336). An explicit `--tools` list
+/// would do it too, but it has to name every built-in tool and would drop
+/// the ones later versions add. Versions that do not know the variable
+/// ignore it. A value the person set themselves is left alone: `is_set`
+/// tells whether Flowba's own environment has the variable.
+pub fn launch_env(is_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    [(PLAN_TOOLS_ENV, "1")]
+        .into_iter()
+        .filter(|(key, _)| !is_set(key))
+        .collect()
+}
+
+/// See [`launch_env`].
+pub const PLAN_TOOLS_ENV: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 
 /// The arguments of a Flowba-run session. `isolate`: ask Claude to move to
 /// its own worktree before changing code (see [`ISOLATION_PROMPT`]).

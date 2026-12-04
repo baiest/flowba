@@ -175,3 +175,41 @@ fn the_timeline_keeps_each_sessions_plan_and_drops_it_after_a_new_request() {
 fn common_sid(s: &str) -> flowba::domain::SessionId {
     flowba::domain::SessionId::new(s).unwrap()
 }
+
+#[test]
+fn a_call_both_the_hook_and_the_stream_report_counts_once() {
+    // A session Flowba runs reports its plan tools in its own output and,
+    // with the hook installed, through the hook too.
+    let mut timeline = Timeline::default();
+    let s = common_sid("s");
+    let input = json!({"subject": "Uno"});
+    let response = json!({"task": {"id": "1", "subject": "Uno"}});
+    assert!(timeline.apply_plan_call(&s, Some("t1"), "TaskCreate", &input, Some(&response)));
+    apply(
+        &mut timeline,
+        1,
+        &common::post_tool("s", "t1", "TaskCreate", input.clone(), response.clone()),
+    );
+    assert_eq!(timeline.plan(&s).expect("plan").steps.len(), 1);
+
+    // The other way round: the hook first, then the stream.
+    let done = json!({"taskId": "1", "status": "completed"});
+    apply(
+        &mut timeline,
+        2,
+        &common::post_tool(
+            "s",
+            "t2",
+            "TaskUpdate",
+            done.clone(),
+            json!({"success": true}),
+        ),
+    );
+    assert!(!timeline.apply_plan_call(&s, Some("t2"), "TaskUpdate", &done, None));
+    assert_eq!(timeline.plan(&s).unwrap().done(), 1);
+
+    // Flowba sending the next request clears the finished plan.
+    assert!(timeline.new_request(&s));
+    assert!(timeline.plan(&s).is_none());
+    assert!(!timeline.new_request(&s), "nothing left to clear");
+}
