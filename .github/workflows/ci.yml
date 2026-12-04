@@ -87,8 +87,10 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
 
   test:
+    # Runs next to lint, not after it: both only need formatting to pass, and
+    # waiting for clippy first added a whole job's time to every PR.
     name: Test (${{ matrix.os }})
-    needs: lint
+    needs: format
     strategy:
       fail-fast: false
       matrix:
