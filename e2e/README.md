@@ -17,12 +17,15 @@ no network.
 
 Needs Node 20+ and Rust. The first run installs Appium and its Windows driver.
 
-**Goal: it does not touch your mouse or keyboard.** It presses buttons and fills
-the message box through UI Automation patterns (`windows: invoke`,
-`windows: setValue`), and shows the window without taking the focus. If a
+**It does not use your mouse or keyboard.** Buttons are pressed and the message box is
+filled through UI Automation patterns (`windows: invoke`, `windows: setValue`),
+the window is shown without taking the focus, and screenshots are of the window
+only (`PrintWindow`). Verified on a GitHub Windows runner (all steps green). If a
 control cannot be driven that way the test fails rather than falling back to the
-real mouse. Until that is confirmed on your machine, leave the computer alone
-while it runs. The app gets its
+real mouse. The window does appear on screen while it runs; not yet tried on your
+own machine.
+
+The app gets its
 own home folder and data folder under `%TEMP%\flowba-e2e`, so your real
 sessions, settings and `~/Flowba` are untouched.
 
