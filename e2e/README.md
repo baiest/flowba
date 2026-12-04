@@ -17,8 +17,12 @@ no network.
 
 Needs Node 20+ and Rust. The first run installs Appium and its Windows driver.
 
-**While it runs it uses the real mouse and keyboard on this desktop.** Leave the
-computer alone until it ends (about a minute after the build). The app gets its
+**Goal: it does not touch your mouse or keyboard.** It presses buttons and fills
+the message box through UI Automation patterns (`windows: invoke`,
+`windows: setValue`), and shows the window without taking the focus. If a
+control cannot be driven that way the test fails rather than falling back to the
+real mouse. Until that is confirmed on your machine, leave the computer alone
+while it runs. The app gets its
 own home folder and data folder under `%TEMP%\flowba-e2e`, so your real
 sessions, settings and `~/Flowba` are untouched.
 

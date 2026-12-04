@@ -27,7 +27,7 @@ export async function launch() {
     if ((await driver.getTitle()).startsWith("Flowba")) break;
   }
   const flowba = new Flowba(driver);
-  flowba.focus();
+  flowba.place();
   return flowba;
 }
 
@@ -63,48 +63,64 @@ export class Flowba {
     await this.byName(name).waitForExist({ timeout, reverse: true, timeoutMsg: `"${name}" is still there` });
   }
 
+  /**
+   * Presses a control through UI Automation's InvokePattern: no mouse, no focus.
+   * Deliberately no fallback to a real click, so a control that cannot be
+   * invoked fails loudly instead of quietly using the person's mouse.
+   */
   async click(name) {
     const el = await this.waitFor(name);
-    await el.click();
+    await this.driver.executeScript("windows: invoke", [el]);
   }
 
-  /** Types into the message box and sends. */
+  /** Puts text in the message box (ValuePattern) and sends it. */
   async say(text) {
-    this.focus();
     const box = await this.waitFor("Mensaje");
-    await box.click();
-    await box.addValue(text);
+    await this.driver.executeScript("windows: setValue", [box, text]);
     await this.click("Enviar");
   }
 
-  /** Restores Flowba, fits it to the screen and gives it the keyboard. */
-  focus() {
+  /**
+   * Shows the window at a size that fits the screen, without taking the focus
+   * (SW_SHOWNOACTIVATE), so the person's keyboard stays where it was.
+   */
+  place() {
     const script = `
       Add-Type -TypeDefinition @'
       using System; using System.Runtime.InteropServices;
       public static class W {
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
-        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool r);
       }
 '@
       $p = Get-Process flowba | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-      [W]::ShowWindow($p.MainWindowHandle, 9) | Out-Null
-      [W]::MoveWindow($p.MainWindowHandle, 0, 0, 1024, 720, $true) | Out-Null
-      [W]::SetForegroundWindow($p.MainWindowHandle) | Out-Null`;
+      [W]::ShowWindow($p.MainWindowHandle, 4) | Out-Null
+      [W]::MoveWindow($p.MainWindowHandle, 0, 0, 1024, 720, $true) | Out-Null`;
     execFileSync("powershell", ["-NoProfile", "-Command", script]);
   }
 
-  /** The whole screen. The window's own screenshot comes out blank for GPU-drawn apps. */
+  /** Flowba's window as it is drawn, even when other windows cover it (PrintWindow). */
   async shot(label) {
     this.shots += 1;
     const file = join(OUT, `${String(this.shots).padStart(2, "0")}-${label}.png`);
     const script = `
-      Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-      $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
-      $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+      Add-Type -AssemblyName System.Drawing
+      Add-Type -TypeDefinition @'
+      using System; using System.Runtime.InteropServices;
+      public static class P {
+        public struct RECT { public int L, T, R, B; }
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+        [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+      }
+'@
+      $p = Get-Process flowba | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+      $r = New-Object P+RECT
+      [P]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null
+      $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
       $g = [System.Drawing.Graphics]::FromImage($bmp)
-      $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+      $dc = $g.GetHdc()
+      [P]::PrintWindow($p.MainWindowHandle, $dc, 2) | Out-Null
+      $g.ReleaseHdc($dc)
       $bmp.Save('${file}', [System.Drawing.Imaging.ImageFormat]::Png)`;
     execFileSync("powershell", ["-NoProfile", "-Command", script]);
     return file;
