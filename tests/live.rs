@@ -3,7 +3,7 @@
 use flowba::application::live::LiveState;
 use flowba::domain::{AgentEvent, PermissionAnswer, SessionId};
 use flowba::infrastructure::claude_stream::{
-    interrupt_line, parse_line, permission_line, user_message_line,
+    diagnose_line, interrupt_line, parse_line, permission_line, user_message_line,
 };
 
 fn fixture() -> Vec<Vec<AgentEvent>> {
@@ -216,4 +216,32 @@ fn an_interrupted_turn_leaves_the_session_ready() {
     });
     assert!(!s.busy && !s.ended && !s.failed);
     assert_eq!(s.text, "a medias");
+}
+
+#[test]
+fn lines_worth_logging_are_explained() {
+    assert_eq!(diagnose_line(""), None);
+    assert_eq!(
+        diagnose_line(r#"{"type":"system","subtype":"hook_started"}"#),
+        None,
+        "ignored on purpose"
+    );
+    assert_eq!(
+        diagnose_line("Error: not logged in").as_deref(),
+        Some("unreadable output: Error: not logged in")
+    );
+    let refused = r#"{"type":"control_response","response":{"subtype":"error","request_id":"flowba-interrupt-1","error":"no turn"}}"#;
+    assert_eq!(
+        diagnose_line(refused).as_deref(),
+        Some("control request flowba-interrupt-1 failed: no turn")
+    );
+    let failed = r#"{"type":"result","is_error":true,"result":"API overloaded"}"#;
+    assert_eq!(
+        diagnose_line(failed).as_deref(),
+        Some("turn failed: API overloaded")
+    );
+    let long = "x".repeat(400);
+    let clipped = diagnose_line(&long).unwrap();
+    assert!(clipped.ends_with('…'));
+    assert_eq!(clipped.chars().count(), "unreadable output: ".len() + 301);
 }

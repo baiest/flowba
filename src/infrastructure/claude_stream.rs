@@ -68,6 +68,40 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
     }
 }
 
+/// Why a stdout line that produced no event deserves a log entry: it is not
+/// JSON, or it is Claude refusing one of Flowba's control requests. `None`
+/// for the many lines Flowba ignores on purpose.
+pub fn diagnose_line(line: &str) -> Option<String> {
+    if line.trim().is_empty() {
+        return None;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Some(format!("unreadable output: {}", clip(line, 300)));
+    };
+    let response = &v["response"];
+    if v["type"] == "control_response" && response["subtype"] == "error" {
+        return Some(format!(
+            "control request {} failed: {}",
+            response["request_id"].as_str().unwrap_or("?"),
+            response["error"].as_str().unwrap_or("no reason given")
+        ));
+    }
+    if v["type"] == "result" && v["is_error"] == true {
+        return Some(format!(
+            "turn failed: {}",
+            clip(v["result"].as_str().unwrap_or("no reason given"), 300)
+        ));
+    }
+    None
+}
+
+fn clip(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_string(),
+    }
+}
+
 fn blocks(v: &Value) -> impl Iterator<Item = &Value> {
     v["message"]["content"].as_array().into_iter().flatten()
 }

@@ -268,6 +268,7 @@ pub fn es_desktop_error(e: &DesktopError) -> String {
     match e {
         DesktopError::NotHttps => "solo se abren direcciones https".into(),
         DesktopError::MissingFolder(dir) => format!("la carpeta no existe: {}", dir.display()),
+        DesktopError::MissingFile(file) => format!("el archivo no existe: {}", file.display()),
         DesktopError::Open(e) => format!("no se pudo abrir: {e}"),
     }
 }

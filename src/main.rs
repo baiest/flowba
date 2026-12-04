@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::Local;
@@ -38,13 +38,16 @@ use flowba::infrastructure::claude_host::ClaudeHost;
 use flowba::infrastructure::claude_titles::ClaudeTitleGenerator;
 use flowba::infrastructure::clock::SystemClock;
 use flowba::infrastructure::desktop;
+use flowba::infrastructure::error_log::{
+    self, APP_LOG_FILE, CLAUDE_LOG_FILE, ErrorLog, panic_message, panic_report,
+};
 use flowba::infrastructure::git_changes::GitChanges;
 use flowba::infrastructure::github_releases::GitHubReleases;
 use flowba::infrastructure::hook_setup::{HookSetup, HookState, shipped_hook};
 use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
 };
-use flowba::infrastructure::paths::{data_dir, db_path, no_project_dir, system_env};
+use flowba::infrastructure::paths::{data_dir, db_path, logs_dir, no_project_dir, system_env};
 use flowba::infrastructure::preferences::{PREFERENCES_FILE, Preferences};
 use flowba::infrastructure::sqlite::SqliteStore;
 use flowba::infrastructure::terminal;
@@ -743,7 +746,10 @@ impl Screen {
             return;
         }
         for request in self.titles.borrow_mut().due(sessions, timeline) {
-            let _ = self.title_requests.send(request);
+            if self.title_requests.send(request).is_err() {
+                log_error("title worker is gone; titles will not be generated");
+                return;
+            }
         }
     }
 
@@ -796,17 +802,75 @@ fn spawn_title_worker(
     std::thread::spawn(move || {
         let generator = ClaudeTitleGenerator::new(work_dir);
         for (id, request) in rx {
-            let _ = generate_and_store(
+            if let Err(e) = generate_and_store(
                 &generator,
                 &*sessions,
                 &id,
                 &request,
                 SystemClock.now_millis(),
-            );
+            ) {
+                log_error(format!("title for session {}: {e}", id.as_str()));
+            }
         }
     });
     tx
 }
+
+/// Flowba's own log file, set once at startup (see [`start_logging`]).
+static APP_LOG: OnceLock<Arc<ErrorLog>> = OnceLock::new();
+
+/// Writes a problem nobody sees on screen to `logs/flowba.log`.
+fn log_error(message: impl AsRef<str>) {
+    if let Some(log) = APP_LOG.get() {
+        log.append(message.as_ref());
+    }
+}
+
+/// Opens the log, records every panic (any thread) with its location and
+/// backtrace, and tells whether the previous run ended without closing.
+fn start_logging(logs: &Path) -> bool {
+    let log = APP_LOG.get_or_init(|| Arc::new(ErrorLog::new(logs.join(APP_LOG_FILE))));
+    let previous = std::panic::take_hook();
+    let hook_log = log.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+        let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+        hook_log.append(&panic_report(
+            std::thread::current().name(),
+            &panic_message(info.payload()),
+            location,
+            Some(&backtrace),
+        ));
+        previous(info);
+    }));
+    let crashed = error_log::begin_run(logs);
+    log.append(&format!(
+        "Flowba {} started{}",
+        flowba::VERSION,
+        if crashed {
+            " (the previous run did not close cleanly)"
+        } else {
+            ""
+        }
+    ));
+    crashed
+}
+
+/// Debug builds only: `FLOWBA_TEST_PANIC=1` panics on the UI thread two
+/// seconds after start, to check the crash log and the banner by hand.
+#[cfg(debug_assertions)]
+fn schedule_test_panic() {
+    if std::env::var_os("FLOWBA_TEST_PANIC").is_some() {
+        Timer::single_shot(Duration::from_secs(2), || {
+            panic!("FLOWBA_TEST_PANIC: deliberate panic to test the crash log")
+        });
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn schedule_test_panic() {}
 
 fn show_launch(app: &AppWindow, note: String, ok: bool) {
     app.set_launch_ok(ok);
@@ -821,12 +885,15 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let data = data_dir(system_env);
+    let logs = logs_dir(system_env);
+    let crashed = start_logging(&logs);
     updater::clean_updates(&data);
     let install = std::env::current_exe()
         .map(|exe| install_kind(&exe))
         .unwrap_or(updater::InstallKind::Portable);
 
-    let app = AppWindow::new()?;
+    let app =
+        AppWindow::new().inspect_err(|e| log_error(format!("cannot create the window: {e}")))?;
     let stores = open_stores();
     let title_requests = spawn_title_worker(stores.sessions.clone(), data.join("titles"));
 
@@ -861,7 +928,9 @@ fn main() -> Result<(), slint::PlatformError> {
         hook: HookSetup::from_env(system_env),
         hook_detail: RefCell::default(),
         updates: UpdateFlow::start(Arc::new(GitHubReleases::default()), install.clone(), &data),
-        live: live::LiveSessions::new(Arc::new(ClaudeHost)),
+        live: live::LiveSessions::new(Arc::new(ClaudeHost::with_log(Arc::new(ErrorLog::new(
+            logs.join(CLAUDE_LOG_FILE),
+        ))))),
         prefs_path: data.join(PREFERENCES_FILE),
         finishes: RefCell::default(),
         changes: Arc::new(GitChanges),
@@ -951,10 +1020,16 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             // Answered here: the item in the inbox is settled, whatever the
             // answer (a denial leaves no later event to clear it).
-            if let Ok(id) = SessionId::new(selected.as_str()) {
-                let _ = screen
+            if let Ok(id) = SessionId::new(selected.as_str())
+                && let Err(e) = screen
                     .attention
-                    .resolve_session(&id, screen.clock.now_millis());
+                    .resolve_session(&id, screen.clock.now_millis())
+            {
+                log_error(format!(
+                    "cannot settle the inbox of {}: {}",
+                    id.as_str(),
+                    e.message()
+                ));
             }
             screen.refresh(false);
         }
@@ -981,12 +1056,15 @@ fn main() -> Result<(), slint::PlatformError> {
             let title = title.trim();
             if let (Ok(id), false) = (SessionId::new(session_id.as_str()), title.is_empty()) {
                 let title: String = title.chars().take(TITLE_MAX_CHARS).collect();
-                let _ = screen.sessions.set_title(
+                if let Err(e) = screen.sessions.set_title(
                     &id,
                     &title,
                     TitleSource::User,
                     screen.clock.now_millis(),
-                );
+                ) {
+                    log_error(format!("cannot rename {}: {}", id.as_str(), e.message()));
+                    *screen.note.borrow_mut() = format!("no se pudo renombrar: {}", e.message());
+                }
             }
             screen.refresh(true);
         }
@@ -1204,8 +1282,37 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
+    app.set_crashed(crashed);
+    app.on_open_error_log({
+        let screen = screen.clone();
+        let file = logs.join(APP_LOG_FILE);
+        move || {
+            let opened = if file.is_file() {
+                desktop::open_file(&file)
+            } else {
+                desktop::open_folder(file.parent().unwrap_or(Path::new(".")))
+            };
+            if let (Err(e), Some(app)) = (opened, screen.app.upgrade()) {
+                show_launch(
+                    &app,
+                    format!(
+                        "No se pudo abrir el registro: {}",
+                        gui::es_desktop_error(&e)
+                    ),
+                    false,
+                );
+            }
+        }
+    });
+    schedule_test_panic();
+
     let result = app.run();
+    if let Err(e) = &result {
+        log_error(format!("the window stopped with an error: {e}"));
+    }
     // Close the Claude Code processes Flowba started.
     screen.live.stop_all();
+    error_log::end_run(&logs);
+    log_error("Flowba closed");
     result
 }

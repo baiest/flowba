@@ -8,7 +8,7 @@
 //!
 //! This is a composition root: the only place that picks concrete adapters.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -21,12 +21,12 @@ use flowba::application::observers::{
 use flowba::application::ports::Clock;
 use flowba::infrastructure::claude_settings::HOOK_EVENTS;
 use flowba::infrastructure::clock::SystemClock;
+use flowba::infrastructure::error_log::ErrorLog;
 use flowba::infrastructure::hook_setup::{HookSetup, HookState};
 use flowba::infrastructure::paths::{data_dir, db_path, system_env};
 use flowba::infrastructure::sqlite::SqliteStore;
 
 const LOG_FILE: &str = "hook.log";
-const LOG_MAX_BYTES: u64 = 1024 * 1024;
 
 const USAGE: &str = "\
 flowba-hook — records Claude Code hook events for Flowba.
@@ -116,21 +116,9 @@ fn ingest_stdin(dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Best effort, one line per problem; rotates once past [`LOG_MAX_BYTES`].
+/// Best effort, one line per problem (see [`ErrorLog`]).
 fn log(dir: &Path, message: &str) {
-    let _ = std::fs::create_dir_all(dir);
-    let path = dir.join(LOG_FILE);
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX_BYTES) {
-        let _ = std::fs::rename(&path, dir.join(format!("{LOG_FILE}.1")));
-    }
-    let line = message.replace(['\r', '\n'], " ");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let _ = writeln!(file, "{}\t{line}", SystemClock.now_millis());
-    }
+    ErrorLog::new(dir.join(LOG_FILE)).append(&message.replace(['\r', '\n'], " "));
 }
 
 // ---------- CLI mode ----------
