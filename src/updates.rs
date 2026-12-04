@@ -1,5 +1,5 @@
 //! Self-update flow of the window: a background thread asks GitHub for new
-//! versions (at start, every 6 hours, or on "Buscar ahora"), and downloads
+//! versions (at start, every 3 hours, or on "Buscar ahora"), and downloads
 //! run on their own thread. Results come back through a channel that the UI
 //! timer drains, so the window never blocks on the network.
 
@@ -18,7 +18,7 @@ use flowba::infrastructure::updater::{self, InstallKind};
 
 use crate::{AppWindow, gui};
 
-const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const CHECK_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 
 enum Msg {
     Checked {

@@ -6,6 +6,10 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
 
 ## [Unreleased]
 
+### Changed
+- Updates are looked for every 3 hours (was 6), and the sidebar footer has a
+  **Buscar actualización** link so you do not have to open the settings.
+
 ## [0.0.1-beta.4] - 2026-12-03
 
 ### Added

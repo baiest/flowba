@@ -1103,7 +1103,9 @@ component ConnectionFooter inherits Rectangle {
     in property <string> state;
     in property <string> version;
     in property <bool> settings-open;
+    in property <string> update-state;
     callback open-settings();
+    callback check-updates();
 
     background: settings-open ? Theme.container-high : footer-touch.has-hover ? Theme.container : transparent;
     animate background { duration: Theme.fast; }
@@ -1150,11 +1152,37 @@ component ConnectionFooter inherits Rectangle {
                 }
             }
         }
-        Text {
-            text: "Flowba v" + root.version;
-            color: Theme.outline;
-            font-family: Theme.mono;
-            font-size: 10px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Flowba v" + root.version;
+                color: Theme.outline;
+                font-family: Theme.mono;
+                font-size: 10px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: check-label.preferred-width;
+                height: check-label.preferred-height + 6px;
+                accessible-role: button;
+                accessible-label: "Buscar actualización";
+                accessible-action-default => { root.check-updates(); }
+                check-label := Text {
+                    text: root.update-state == "checking" ? "Buscando…"
+                        : root.update-state == "uptodate" ? "Estás al día"
+                        : root.update-state == "available" ? "Hay una versión nueva"
+                        : "Buscar actualización";
+                    color: check-touch.has-hover ? Theme.on-surface : Theme.primary;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+                check-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    enabled: root.update-state != "checking" && root.update-state != "downloading";
+                    clicked => { root.check-updates(); }
+                }
+            }
         }
     }
 }
@@ -1563,7 +1591,7 @@ component SettingsView inherits VerticalLayout {
                             font-weight: 500;
                         }
                         Hint {
-                            text: "Consulta GitHub al abrir Flowba y cada 6 horas. Es la única conexión a internet de Flowba y no envía datos tuyos.";
+                            text: "Consulta GitHub al abrir Flowba y cada 3 horas. Es la única conexión a internet de Flowba y no envía datos tuyos.";
                         }
                     }
                 }
@@ -2013,7 +2041,9 @@ export component AppWindow inherits Window {
                     state: root.hook-state;
                     version: root.version;
                     settings-open: root.show-settings;
+                    update-state: root.update-state;
                     open-settings => { root.show-settings = !root.show-settings; }
+                    check-updates => { root.check-updates-now(); }
                 }
             }
         }
