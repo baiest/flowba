@@ -16,8 +16,41 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   and opens the log in one click. **Ajustes → Datos → Ver registro de
   errores** opens it at any time.
 
+- **Model, effort and mode per session.** Under the message box, three pickers
+  (**Modo**, **Modelo**, **Esfuerzo**) choose how Claude works: Manual,
+  Ediciones, Plan or Auto; Fable, Opus, Sonnet, Haiku or Claude's default; and
+  effort from Bajo to Máx. Changes apply to the running session at once,
+  are kept for when you continue it, and become the default for new
+  sessions. When Claude leaves plan mode by itself, the picker follows.
+
+- **Sub-agents as cards.** When Claude launches sub-agents, the session shows
+  one card each above the message box: what it is for, what it is doing now
+  ("Buscando *"), how far it got (tools, time, tokens) and, when done, its
+  report. Their messages no longer mix into Claude's answer.
+
+- **A branch per session, when it starts changing code.** In a git repository,
+  Claude opens a worktree and branch of its own right before its first change
+  to the code, named after the task (`worktree-arreglar-login`, under
+  `.claude/worktrees/`, kept out of `git status`). Questions and reading need
+  no branch. Parallel sessions never edit the same files, and **Continuar**
+  picks the branch up again. The session stays listed under its project,
+  with a **⑂ branch** tag.
+  **Eliminar rama** removes the folder and the branch in one click, and asks
+  first when that would lose uncommitted files or commits not merged into any
+  other branch. Deleting the session removes its branch too. Turn it off in the
+  new-session menu (**Rama propia al cambiar código**); folders outside git
+  work as before.
+
 ### Changed
 - `hook.log` entries use a readable local timestamp instead of milliseconds.
+- **Permission requests wait in line.** A second request no longer replaces
+  the first (which then never got an answer and left the session stuck); the
+  banner shows the oldest one, says which sub-agent asks, and how many wait.
+- When a background sub-agent finishes and Claude answers again by itself,
+  the new answer replaces the old one instead of being appended to it.
+- **The message box wraps.** Long text no longer widens the window: it wraps,
+  the box grows up to about eight lines and then scrolls. Enter sends,
+  Shift+Enter starts a new line.
 
 ## [0.0.1-beta.4] - 2026-12-03
 

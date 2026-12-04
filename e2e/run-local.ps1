@@ -17,7 +17,8 @@ if (-not (Test-Path "$PSScriptRoot\node_modules")) {
   Push-Location $PSScriptRoot; npm install; Pop-Location
 }
 Push-Location $PSScriptRoot
-$drivers = npx appium driver list --installed 2>&1 | Out-String
+# cmd, so Windows PowerShell 5.1 does not turn npm's stderr chatter into an error.
+$drivers = cmd /c "npx appium driver list --installed 2>&1" | Out-String
 if ($drivers -notmatch "novawindows") { npx appium driver install --source=npm appium-novawindows-driver }
 
 # Environment for Appium, and so for the app it starts.

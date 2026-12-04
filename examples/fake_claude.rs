@@ -65,14 +65,49 @@ fn spawn_reader() -> Receiver<Value> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-            if let Ok(v) = serde_json::from_str::<Value>(&line)
-                && tx.send(v).is_err()
-            {
-                break;
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                log_control(&v);
+                if tx.send(v).is_err() {
+                    break;
+                }
             }
         }
     });
     rx
+}
+
+/// Notes mode, model and effort switches in `$FLOWBA_DATA_DIR/controls.log`,
+/// one `subtype value` per line, so a test can see what reached the process.
+fn log_control(v: &Value) {
+    if v["type"] != "control_request" {
+        return;
+    }
+    let req = &v["request"];
+    let value = match req["subtype"].as_str() {
+        Some("set_permission_mode") => req["mode"].as_str(),
+        Some("set_model") => req["model"].as_str(),
+        Some("apply_flag_settings") => {
+            Some(req["settings"]["effortLevel"].as_str().unwrap_or("default"))
+        }
+        _ => None,
+    };
+    if let (Some(subtype), Some(value)) = (req["subtype"].as_str(), value) {
+        log_line(&format!("{subtype} {value}"));
+    }
+}
+
+/// One line in `$FLOWBA_DATA_DIR/controls.log` (nothing without that variable).
+fn log_line(line: &str) {
+    let Some(dir) = std::env::var_os("FLOWBA_DATA_DIR") else {
+        return;
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(PathBuf::from(dir).join("controls.log"))
+    {
+        let _ = writeln!(f, "{line}");
+    }
 }
 
 fn message_text(v: &Value) -> String {
@@ -84,6 +119,8 @@ fn message_text(v: &Value) -> String {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // How Flowba launched it (model, effort, permission mode...).
+    log_line(&format!("launch {}", args[1..].join(" ")));
     let resume = args
         .iter()
         .position(|a| a == "--resume")
@@ -142,7 +179,73 @@ fn main() {
             continue;
         }
 
-        if text.contains("editar") {
+        if text.contains("rama") {
+            // EnterWorktree, shaped like Claude Code 2.1.336's: the tool call
+            // and a result that carries the new folder and branch. Nothing is
+            // created on disk.
+            let id = format!("toolu_wt_{turn}");
+            let path = PathBuf::from(&cwd)
+                .join(".claude")
+                .join("worktrees")
+                .join("probar-rama");
+            emit(
+                &json!({"type": "assistant", "session_id": session, "message": {
+                "role": "assistant", "content": [{"type": "tool_use", "id": id,
+                    "name": "EnterWorktree", "input": {"name": "probar-rama"}}]}}),
+            );
+            emit(
+                &json!({"type": "user", "session_id": session, "parent_tool_use_id": null,
+                "message": {"role": "user", "content": [{"tool_use_id": id,
+                    "type": "tool_result", "content": "Created worktree"}]},
+                "tool_use_result": {"worktreePath": path.display().to_string(),
+                    "worktreeBranch": "worktree-probar-rama", "message": "Created worktree"}}),
+            );
+            say("Trabajo en mi propia rama");
+        } else if text.contains("subagente") {
+            // One sub-agent, shaped like Claude Code 2.1.336's output: the
+            // Agent call, task_* system events, and its own messages tagged
+            // with parent_tool_use_id. It works for a few seconds so a test
+            // can see its card while it runs.
+            let agent = format!("toolu_agent_{turn}");
+            emit(&json!({"type": "assistant", "session_id": session,
+                "parent_tool_use_id": null, "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": agent, "name": "Agent",
+                     "input": {"description": "contar archivos",
+                               "subagent_type": "general-purpose", "prompt": "..."}}]}}));
+            emit(
+                &json!({"type": "system", "subtype": "task_started", "session_id": session,
+                "task_id": format!("task-{turn}"), "tool_use_id": agent,
+                "description": "contar archivos", "subagent_type": "general-purpose"}),
+            );
+            let inner = format!("toolu_glob_{turn}");
+            emit(&json!({"type": "assistant", "session_id": session,
+                "parent_tool_use_id": agent, "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": inner, "name": "Glob", "input": {"pattern": "*"}}]}}));
+            emit(
+                &json!({"type": "system", "subtype": "task_progress", "session_id": session,
+                "tool_use_id": agent, "description": "Buscando *",
+                "usage": {"total_tokens": 1200, "tool_uses": 1, "duration_ms": 900},
+                "last_tool_name": "Glob"}),
+            );
+            emit(&json!({"type": "stream_event", "session_id": session,
+                "parent_tool_use_id": agent, "event": {"type": "content_block_delta",
+                "index": 0, "delta": {"type": "text_delta", "text": "texto del subagente"}}}));
+            std::thread::sleep(Duration::from_secs(4));
+            emit(&json!({"type": "assistant", "session_id": session,
+                "parent_tool_use_id": agent, "message": {"role": "assistant", "content": [
+                    {"type": "text", "text": "Hay 2 archivos"}]}}));
+            emit(
+                &json!({"type": "system", "subtype": "task_notification", "session_id": session,
+                "tool_use_id": agent, "status": "completed", "summary": "Hay 2 archivos",
+                "usage": {"total_tokens": 2400, "tool_uses": 1, "duration_ms": 4100}}),
+            );
+            emit(
+                &json!({"type": "user", "session_id": session, "parent_tool_use_id": null,
+                "message": {"role": "user", "content": [{"tool_use_id": agent,
+                    "type": "tool_result", "content": "Hay 2 archivos"}]}}),
+            );
+            say("El subagente contó 2 archivos");
+        } else if text.contains("editar") {
             let file = PathBuf::from(&cwd).join("demo.txt");
             let input = json!({"file_path": file.display().to_string(),
                 "old_string": "tres\ncuatro\ncinco", "new_string": "TRES\ncuatro\nCINCO"});

@@ -4,13 +4,13 @@ mod common;
 
 use flowba::application::normalize::normalize;
 use flowba::application::overview::{
-    Activity, ActivitySummary, FinishNotifier, Need, activity_text_es, build_cards, filter_cards,
-    summarize_latest_turn,
+    Activity, ActivitySummary, FinishNotifier, Need, activity_text_es, apply_worktrees,
+    build_cards, filter_cards, same_folder, summarize_latest_turn,
 };
 use flowba::application::timeline::Timeline;
 use flowba::domain::{
     AttentionId, AttentionItem, AttentionKind, Event, EventId, Session, SessionDigest, SessionId,
-    SessionStatus,
+    SessionStatus, Worktree,
 };
 
 const T0: i64 = 1_764_758_400_000;
@@ -404,4 +404,34 @@ fn a_card_shows_what_the_session_is_doing_as_one_icon() {
         Activity::Idle
     );
     assert_eq!(Activity::Editing.label_es(), "Editando");
+}
+
+#[test]
+fn a_session_in_a_worktree_stays_under_its_project_with_its_branch() {
+    let main = session("main", "app", SessionStatus::Done, T0 + 2);
+    let mut isolated = session("iso", "app", SessionStatus::Done, T0 + 1);
+    isolated.cwd = r"C:\Users\me\flowba\worktrees\app-1a2b\20261204-1530".into();
+    isolated.project = "20261204-1530".into();
+    let mut cards = build_cards(&[main, isolated], &Timeline::default(), &[], NOW);
+    let worktree = Worktree {
+        // git spells it with forward slashes.
+        repo_root: "C:/dev/app".into(),
+        path: "C:/Users/me/flowba/worktrees/app-1a2b/20261204-1530".into(),
+        branch: "flowba/20261204-1530".into(),
+        base: "main".into(),
+    };
+    apply_worktrees(&mut cards, &[(sid("iso"), worktree)]);
+
+    let iso = card_of(&cards, "iso");
+    let main = card_of(&cards, "main");
+    assert_eq!(iso.group, main.group, "same folder in the sidebar");
+    assert_eq!(iso.project, "app");
+    assert_eq!(iso.branch.as_deref(), Some("flowba/20261204-1530"));
+    assert_eq!(main.branch, None);
+}
+
+#[test]
+fn folders_compare_across_slashes_and_trailing_separators() {
+    assert!(same_folder("C:/dev/app", r"C:\dev\app\"));
+    assert!(!same_folder("C:/dev/app", "C:/dev/app2"));
 }

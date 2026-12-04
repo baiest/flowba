@@ -6,11 +6,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use flowba::application::overview::{Need, SessionCard, display_title, short_id};
-use flowba::application::ports::HostError;
+use flowba::application::ports::{HostError, WorktreeError};
 use flowba::application::timeline::{EntryKind, EntryStatus, Timeline, TimelineEntry};
 use flowba::application::update::UpdateError;
 use flowba::application::view::{SyncPlan, clock_hms, sync_plan};
-use flowba::domain::{AttentionItem, AttentionKind, Session, SessionId, SessionStatus};
+use flowba::domain::{
+    AttentionItem, AttentionKind, Session, SessionId, SessionStatus, Worktree, WorktreeStatus,
+};
 use flowba::infrastructure::claude_settings::SettingsError;
 use flowba::infrastructure::desktop::DesktopError;
 use flowba::infrastructure::hook_setup::HookError;
@@ -18,8 +20,9 @@ use flowba::infrastructure::terminal::{ClaudeLaunch, LaunchError, claude_command
 use flowba::infrastructure::updater::StartUpdateError;
 use slint::{Model, VecModel};
 
-use crate::{AttentionRow, ChangeFile, DiffRow, SidebarRow, TimelineRow};
+use crate::{AttentionRow, ChangeFile, DiffRow, SidebarRow, SubagentRow, TimelineRow};
 use flowba::application::changes::{ChangeKind, ChangesError, FileChange, LineKind};
+use flowba::application::live::{Subagent, SubagentStatus};
 
 pub const GLOBAL_TITLE: &str = "Timeline global";
 
@@ -156,13 +159,13 @@ pub fn card_rows(cards: &[SessionCard]) -> Vec<SidebarRow> {
 pub fn grouped_rows(cards: &[SessionCard], folded: &HashSet<String>) -> Vec<SidebarRow> {
     let mut order: Vec<&str> = Vec::new();
     for c in cards {
-        if !order.contains(&c.cwd.as_str()) {
-            order.push(c.cwd.as_str());
+        if !order.contains(&c.group.as_str()) {
+            order.push(c.group.as_str());
         }
     }
     let mut out = Vec::new();
     for cwd in order {
-        let group: Vec<SessionCard> = cards.iter().filter(|c| c.cwd == cwd).cloned().collect();
+        let group: Vec<SessionCard> = cards.iter().filter(|c| c.group == cwd).cloned().collect();
         let rows = card_rows(&group);
         let is_folded = folded.contains(cwd);
         out.push(SidebarRow {
@@ -412,6 +415,67 @@ pub fn es_host_error(e: &HostError) -> String {
         HostError::Spawn(e) => format!("no se pudo iniciar Claude Code: {e}"),
         HostError::Closed => "la sesión ya no está en marcha".into(),
         HostError::Io(e) => format!("no se pudo hablar con Claude Code: {e}"),
+        HostError::InvalidOption(v) => format!("opción no disponible: {v}"),
+    }
+}
+
+pub fn es_worktree_error(e: &WorktreeError) -> String {
+    match e {
+        WorktreeError::GitNotFound => "no se encontró git; instálalo para usar ramas".into(),
+        WorktreeError::NotARepo => "la carpeta no es un repositorio git".into(),
+        WorktreeError::Failed(e) => format!("git falló: {e}"),
+    }
+}
+
+/// What "Eliminar rama" would lose, asked before doing it.
+pub fn worktree_warning(w: &Worktree, status: WorktreeStatus) -> String {
+    format!(
+        "Eliminar la rama {} perderá {}. ¿Seguro?",
+        w.branch,
+        lost_work(status)
+    )
+}
+
+/// Added to the delete-session warning when the session has a branch.
+pub fn delete_branch_note(w: &Worktree, status: WorktreeStatus) -> String {
+    if status.is_clean() {
+        format!(" También se elimina su rama {} y su carpeta.", w.branch)
+    } else {
+        format!(
+            " También se elimina su rama {}, que tiene {}.",
+            w.branch,
+            lost_work(status)
+        )
+    }
+}
+
+fn lost_work(status: WorktreeStatus) -> String {
+    let plural = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    let mut parts = Vec::new();
+    if status.dirty_files > 0 {
+        parts.push(plural(
+            status.dirty_files,
+            "archivo sin commit",
+            "archivos sin commit",
+        ));
+    }
+    if status.unmerged_commits > 0 {
+        parts.push(plural(
+            status.unmerged_commits,
+            "commit sin fusionar",
+            "commits sin fusionar",
+        ));
+    }
+    if parts.is_empty() {
+        "nada".to_string()
+    } else {
+        parts.join(" y ")
     }
 }
 
@@ -554,6 +618,64 @@ pub fn sync_timeline(model: &VecModel<TimelineRow>, rows: Vec<TimelineRow>) {
 }
 
 /// Same length: update rows in place; otherwise replace.
+/// A sub-agent's card: its activity while it runs, the first line of its
+/// report once done, and how much it did.
+pub fn subagent_row(agent: &Subagent) -> SubagentRow {
+    let status = match agent.status {
+        SubagentStatus::Running => "running",
+        SubagentStatus::Done => "done",
+        SubagentStatus::Failed => "failed",
+    };
+    let activity = match agent.status {
+        SubagentStatus::Running => agent.activity.clone(),
+        _ => first_line(&agent.summary),
+    };
+    SubagentRow {
+        description: agent.description.clone().into(),
+        kind: agent.kind.clone().into(),
+        status: status.into(),
+        activity: activity.into(),
+        text: first_line(&agent.last_text).into(),
+        detail: subagent_detail(agent.tool_uses, agent.duration_ms, agent.tokens).into(),
+    }
+}
+
+/// "3 herramientas · 12 s · 38k tokens" (parts that are zero are left out).
+pub fn subagent_detail(tool_uses: u32, duration_ms: u64, tokens: u64) -> String {
+    let mut parts = Vec::new();
+    if tool_uses > 0 {
+        parts.push(if tool_uses == 1 {
+            "1 herramienta".to_string()
+        } else {
+            format!("{tool_uses} herramientas")
+        });
+    }
+    if duration_ms > 0 {
+        let secs = duration_ms / 1000;
+        parts.push(if secs >= 60 {
+            format!("{} min {} s", secs / 60, secs % 60)
+        } else {
+            format!("{secs} s")
+        });
+    }
+    if tokens > 0 {
+        parts.push(if tokens >= 1000 {
+            format!("{}k tokens", tokens / 1000)
+        } else {
+            format!("{tokens} tokens")
+        });
+    }
+    parts.join(" · ")
+}
+
+fn first_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+
 pub fn sync_in_place<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
     if model.row_count() == rows.len() {
         patch(model, &rows, 0);
@@ -838,6 +960,62 @@ mod tests {
         assert!(es_update_error(&UpdateError::Network("timeout".into())).contains("sin conexión"));
         assert!(es_launch_error(&LaunchError::ClaudeNotFound).contains("instala Claude Code"));
         assert!(es_start_update_error(&StartUpdateError::NotInstalled).contains("instalador"));
+    }
+
+    #[test]
+    fn removing_a_branch_says_what_would_be_lost() {
+        let w = Worktree {
+            repo_root: "C:/dev/app".into(),
+            path: "C:/wt/x".into(),
+            branch: "flowba/x".into(),
+            base: "main".into(),
+        };
+        let status = |dirty_files, unmerged_commits| WorktreeStatus {
+            dirty_files,
+            unmerged_commits,
+        };
+        assert_eq!(
+            worktree_warning(&w, status(2, 1)),
+            "Eliminar la rama flowba/x perderá 2 archivos sin commit y 1 commit sin fusionar. ¿Seguro?"
+        );
+        assert_eq!(
+            delete_branch_note(&w, status(0, 0)),
+            " También se elimina su rama flowba/x y su carpeta."
+        );
+        assert!(delete_branch_note(&w, status(0, 3)).contains("3 commits sin fusionar"));
+        assert!(es_worktree_error(&WorktreeError::NotARepo).contains("no es un repositorio"));
+    }
+
+    #[test]
+    fn subagent_cards_say_how_far_it_got() {
+        assert_eq!(subagent_detail(0, 0, 0), "");
+        assert_eq!(
+            subagent_detail(1, 4_080, 444),
+            "1 herramienta · 4 s · 444 tokens"
+        );
+        assert_eq!(
+            subagent_detail(12, 95_000, 44_644),
+            "12 herramientas · 1 min 35 s · 44k tokens"
+        );
+        let mut agent = Subagent {
+            id: "t1".into(),
+            description: "count files".into(),
+            kind: "general-purpose".into(),
+            activity: "Finding *".into(),
+            tool_uses: 1,
+            tokens: 0,
+            duration_ms: 0,
+            last_text: "\n2\nmore".into(),
+            status: SubagentStatus::Running,
+            summary: String::new(),
+        };
+        let row = subagent_row(&agent);
+        assert_eq!(row.status, "running");
+        assert_eq!(row.activity, "Finding *");
+        assert_eq!(row.text, "2");
+        agent.status = SubagentStatus::Done;
+        agent.summary = "There are 2 files.\nDetails...".into();
+        assert_eq!(subagent_row(&agent).activity, "There are 2 files.");
     }
 
     #[test]

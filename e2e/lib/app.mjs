@@ -69,8 +69,27 @@ export class Flowba {
    * invoked fails loudly instead of quietly using the person's mouse.
    */
   async click(name) {
-    const el = await this.waitFor(name);
-    await this.driver.executeScript("windows: invoke", [el]);
+    // Plain text with the same name (a folder in the sidebar called like a
+    // menu item) cannot be invoked: look past it.
+    // (NovaWindows has no `!=` in XPath: filter here by control type.)
+    const end = Date.now() + 20000;
+    for (;;) {
+      for (const el of await this.driver.$$(`//*[@Name="${name}"]`)) {
+        const type = await el.getTagName().catch(() => "");
+        if (!/text$/i.test(type)) {
+          await this.driver.executeScript("windows: invoke", [el]);
+          return;
+        }
+      }
+      if (Date.now() > end) throw new Error(`no control "${name}" appeared`);
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+
+  /** A new session in the "Sin proyecto" folder, from the sidebar's menu. */
+  async newSessionNoProject() {
+    await this.click("Nueva sesión");
+    await this.click("Sin proyecto");
   }
 
   /** Puts text in the message box (ValuePattern) and sends it. */

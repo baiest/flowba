@@ -148,6 +148,22 @@ Start a **new** Claude Code session in the test project.
 - [ ] **Cambios** on a session in a git folder lists the changed and new files;
       picking one shows green additions, red removals and line numbers. In a
       folder without git it says so instead of failing.
+- [ ] **Nueva sesión** in a git folder: no branch yet. Ask a question: still
+      none. Ask for a code change: before editing, Claude opens a branch
+      named after the task (`worktree-<task>`); the session shows a **⑂**
+      tag and stays under its project; `git worktree list` shows
+      `.claude/worktrees/<task>`, and `git status` in the main checkout stays
+      clean.
+- [ ] Two sessions changing code in the same repo get different branches.
+- [ ] **Continuar** on a session with a branch keeps working in that branch.
+- [ ] **Eliminar rama** on a session with no changes removes the folder and
+      the branch at once. With an uncommitted file or an unmerged commit it
+      warns first; **Cancelar** keeps everything, **Eliminar rama igual**
+      removes it.
+- [ ] **Eliminar** a session that has a branch: the warning mentions it, and
+      confirming removes the branch too.
+- [ ] Untick **Rama propia al cambiar código** in the new-session menu: the
+      next session edits the project folder itself; the choice is remembered.
 
 ## 10. Persistence and robustness
 - [ ] Close and reopen Flowba: the history is still there.

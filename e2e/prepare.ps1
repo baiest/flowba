@@ -37,5 +37,5 @@ $vars = @{
 }
 foreach ($k in $vars.Keys) {
   if ($env:GITHUB_ENV) { "$k=$($vars[$k])" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
-  else { Write-Host "$k=$($vars[$k])" }
+  else { Write-Output "$k=$($vars[$k])" }
 }

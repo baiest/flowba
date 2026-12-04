@@ -12,7 +12,7 @@ const MAX_UNTRACKED_BYTES: u64 = 256 * 1024;
 
 pub struct GitChanges;
 
-fn git(cwd: &Path) -> Command {
+pub(crate) fn git(cwd: &Path) -> Command {
     let mut command = Command::new("git");
     command.current_dir(cwd);
     #[cfg(windows)]
@@ -24,7 +24,7 @@ fn git(cwd: &Path) -> Command {
     command
 }
 
-fn run(cwd: &Path, args: &[&str]) -> Result<String, ChangesError> {
+pub(crate) fn run(cwd: &Path, args: &[&str]) -> Result<String, ChangesError> {
     let output = git(cwd).args(args).output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             ChangesError::GitNotFound

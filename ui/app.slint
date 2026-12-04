@@ -142,6 +142,8 @@ global Icons {
     out property <string> error: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z";
     out property <string> sparkle: "M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z";
     out property <string> pause: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z";
+    out property <string> send: "M2.01 21 23 12 2.01 3 2 10l15 2-15 2z";
+    out property <string> stop: "M6 6h12v12H6z";
     out property <string> stacks:"M12 2 2 7l10 5 10-5-10-5zm0 13-7.5-3.75L2 12.5l10 5 10-5-2.5-1.25L12 15zm0 5-7.5-3.75L2 17.5l10 5 10-5-2.5-1.25L12 20z";
 }
 
@@ -471,6 +473,10 @@ component MenuItem inherits Rectangle {
     in property <string> title;
     in property <string> detail;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.detail;
+    accessible-action-default => { root.clicked(); }
     border-radius: 6px;
     background: touch.has-hover ? Theme.container-high : transparent;
     touch := TouchArea {
@@ -497,8 +503,14 @@ component MenuItem inherits Rectangle {
 
 // "+ Nueva sesión" with a small menu: pick a folder or start without one.
 component NewSessionEntry inherits Rectangle {
+    // New sessions in a git repository get their own worktree and branch.
+    in property <bool> isolate;
     callback pick-folder();
     callback no-project();
+    callback set-isolate(bool);
+    accessible-role: button;
+    accessible-label: "Nueva sesión";
+    accessible-action-default => { menu.show(); }
     border-radius: 6px;
     background: touch.has-hover ? Theme.container : transparent;
     animate background { duration: Theme.fast; }
@@ -548,6 +560,14 @@ component NewSessionEntry inherits Rectangle {
                     title: "Sin proyecto";
                     detail: "En ~/Flowba/Sin proyecto, para preguntas sueltas.";
                     clicked => { menu.close(); root.no-project(); }
+                }
+                Rectangle { height: 1px; background: Theme.outline-variant; }
+                MenuItem {
+                    title: (root.isolate ? "☑" : "☐") + " Rama propia al cambiar código";
+                    detail: root.isolate
+                        ? "En un repositorio git, cuando Claude empieza a cambiar código abre una rama y carpeta propias, con el nombre de la tarea."
+                        : "Las sesiones trabajan en la carpeta del proyecto.";
+                    clicked => { root.set-isolate(!root.isolate); }
                 }
             }
         }
@@ -629,63 +649,367 @@ component SidebarEntry inherits Rectangle {
     }
 }
 
-// Where the person writes to a session run inside Flowba. Enter sends.
+// Square icon-only button.
+component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> danger;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    property <color> base: danger ? Theme.error : Theme.primary-container;
+    background: touch.pressed ? base.darker(0.15) : touch.has-hover ? base.brighter(0.1) : base;
+    animate background { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.danger ? #690005 : Theme.on-primary-container;
+        commands: root.icon;
+    }
+}
+
+// A sub-agent of a live session, as its card shows it.
+export struct SubagentRow {
+    description: string,
+    kind: string,
+    // "running" | "done" | "failed"
+    status: string,
+    // What it is doing now, or its report once done.
+    activity: string,
+    // The last thing it wrote.
+    text: string,
+    // "3 herramientas · 12 s"
+    detail: string,
+}
+
+// One sub-agent: what it is for, what it is doing, how far it got.
+component SubagentCard inherits Rectangle {
+    in property <SubagentRow> agent;
+    property <bool> running: agent.status == "running";
+    width: 260px;
+    height: 96px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: running ? Theme.primary.transparentize(0.6)
+        : agent.status == "failed" ? Theme.error.transparentize(0.5)
+        : Theme.outline-variant;
+    background: Theme.container;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                StatusDot {
+                    status: root.running ? "active" : root.agent.status == "failed" ? "error" : "done";
+                    size: 8px;
+                }
+            }
+            Text {
+                text: root.agent.description;
+                color: Theme.on-surface;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.agent.kind;
+                color: Theme.outline;
+                font-size: 10px;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.agent.activity != "" ? root.agent.activity
+                : root.running ? "Empezando…"
+                : root.agent.status == "failed" ? "No terminó"
+                : "Terminó";
+            color: root.agent.status == "failed" ? Theme.error : Theme.on-surface-variant;
+            font-size: 12px;
+            overflow: elide;
+        }
+        Text {
+            text: root.agent.text;
+            color: Theme.outline;
+            font-size: 11px;
+            overflow: elide;
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text {
+            text: root.agent.detail;
+            color: Theme.outline;
+            font-family: Theme.mono;
+            font-size: 10px;
+        }
+    }
+}
+
+// One value a composer picker offers.
+export struct Choice {
+    value: string,
+    label: string,
+}
+
+// "Title: value" pill under the message box; its choices open above it.
+component PickerPill inherits Rectangle {
+    in property <string> title;
+    in property <string> value-label;
+    in property <bool> open;
+    callback clicked();
+    accessible-role: button;
+    // Only the title, so the current value is not a second element named
+    // like the choice chips.
+    accessible-label: root.title;
+    accessible-action-default => { root.clicked(); }
+    height: 24px;
+    border-radius: 12px;
+    border-width: 1px;
+    background: root.open || touch.has-hover ? Theme.container-high : transparent;
+    border-color: root.open ? Theme.primary.transparentize(0.5) : Theme.outline-variant;
+    animate background, border-color { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 4px;
+        Text {
+            accessible-role: none;
+            text: root.title + ":";
+            color: Theme.outline;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+        Text {
+            accessible-role: none;
+            text: root.value-label;
+            color: Theme.on-surface;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            accessible-role: none;
+            text: root.open ? "▴" : "▾";
+            color: Theme.outline;
+            font-size: 10px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Where the person writes to a session run inside Flowba. Enter sends,
+// Shift+Enter starts a new line; long text wraps and the box grows up to
+// about eight lines, then scrolls.
 component Composer inherits Rectangle {
     in property <bool> busy;
+    // Claude Code's names: "default" (manual) | "acceptEdits" | "plan" | "auto"
+    in property <string> mode;
+    // "" (Claude's default) | "fable" | "opus" | "sonnet" | "haiku"
+    in property <string> model;
+    // "" (Claude's default) | "low" | "medium" | "high" | "xhigh" | "max"
+    in property <string> effort;
     callback send(string);
     callback stop();
+    // kind: "mode" | "model" | "effort"
+    callback set-option(string, string);
 
-    height: 40px;
+    // Which picker shows its choices ("" for none).
+    property <string> open-picker;
+    property <[Choice]> modes: [
+        { value: "default", label: "Manual" },
+        { value: "acceptEdits", label: "Ediciones" },
+        { value: "plan", label: "Plan" },
+        { value: "auto", label: "Auto" },
+    ];
+    property <[Choice]> models: [
+        { value: "", label: "Predeterminado" },
+        { value: "fable", label: "Fable" },
+        { value: "opus", label: "Opus" },
+        { value: "sonnet", label: "Sonnet" },
+        { value: "haiku", label: "Haiku" },
+    ];
+    property <[Choice]> efforts: [
+        { value: "", label: "Predeterminado" },
+        { value: "low", label: "Bajo" },
+        { value: "medium", label: "Medio" },
+        { value: "high", label: "Alto" },
+        { value: "xhigh", label: "Muy alto" },
+        { value: "max", label: "Máx" },
+    ];
+    property <length> max-input-height: 160px;
+
+    function mode-label() -> string {
+        return root.mode == "acceptEdits" ? "Ediciones"
+            : root.mode == "plan" ? "Plan"
+            : root.mode == "auto" ? "Auto"
+            : "Manual";
+    }
+    function model-label() -> string {
+        return root.model == "" ? "Predeterminado"
+            : root.model == "fable" ? "Fable"
+            : root.model == "opus" ? "Opus"
+            : root.model == "sonnet" ? "Sonnet"
+            : root.model == "haiku" ? "Haiku"
+            : root.model;
+    }
+    function effort-label() -> string {
+        return root.effort == "" ? "Predeterminado"
+            : root.effort == "low" ? "Bajo"
+            : root.effort == "medium" ? "Medio"
+            : root.effort == "high" ? "Alto"
+            : root.effort == "xhigh" ? "Muy alto"
+            : root.effort == "max" ? "Máx"
+            : root.effort;
+    }
+    function current() -> string {
+        return root.open-picker == "mode" ? root.mode
+            : root.open-picker == "model" ? root.model
+            : root.effort;
+    }
+    function toggle(picker: string) {
+        root.open-picker = root.open-picker == picker ? "" : picker;
+    }
+    function submit() {
+        if (input.text != "" && !root.busy) {
+            root.send(input.text);
+            input.text = "";
+            flick.content-y = 0;
+        }
+    }
+
     border-radius: 10px;
     background: Theme.container;
     border-width: 1px;
     border-color: input.has-focus ? Theme.primary.transparentize(0.5) : Theme.outline-variant;
 
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 6px;
-        spacing: 8px;
+    VerticalLayout {
+        padding-top: 8px;
+        padding-bottom: 6px;
+        spacing: 6px;
+
+        // The open picker's choices.
+        if root.open-picker != "": HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 4px;
+            alignment: start;
+            for choice in (root.open-picker == "mode" ? root.modes
+                    : root.open-picker == "model" ? root.models
+                    : root.efforts): Chip {
+                label: choice.label;
+                active: root.current() == choice.value;
+                clicked => {
+                    root.set-option(root.open-picker, choice.value);
+                    root.open-picker = "";
+                }
+            }
+        }
+
+        // The message box: wraps instead of widening the window.
         Rectangle {
-            horizontal-stretch: 1;
-            input := TextInput {
-                accessible-role: text-input;
-                accessible-label: "Mensaje";
-                width: parent.width;
+            min-width: 0px;
+            height: min(max(input.preferred-height, 20px), root.max-input-height);
+            flick := Flickable {
+                x: 12px;
+                width: parent.width - 18px;
                 height: parent.height;
-                color: Theme.on-surface;
-                font-size: 13px;
-                vertical-alignment: center;
-                single-line: true;
-                enabled: !root.busy;
-                accepted => {
-                    if (self.text != "") {
-                        root.send(self.text);
-                        self.text = "";
+                content-width: self.width;
+                content-height: max(input.preferred-height, self.height);
+                input := TextInput {
+                    accessible-role: text-input;
+                    accessible-label: "Mensaje";
+                    width: flick.width;
+                    height: max(self.preferred-height, flick.height);
+                    color: Theme.on-surface;
+                    font-size: 13px;
+                    single-line: false;
+                    wrap: word-wrap;
+                    enabled: !root.busy;
+                    key-pressed(event) => {
+                        if (event.text == Key.Return && !event.modifiers.shift) {
+                            root.submit();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    // Keep the cursor in view once the box scrolls.
+                    cursor-position-changed(pos) => {
+                        if (pos.y + flick.content-y < 0px) {
+                            flick.content-y = -pos.y;
+                        } else if (pos.y + flick.content-y + 18px > flick.height) {
+                            flick.content-y = flick.height - pos.y - 18px;
+                        }
                     }
                 }
             }
             if input.text == "": Text {
-                text: root.busy ? "Claude está trabajando…" : "Escríbele a Claude";
+                x: 12px;
+                y: 0px;
+                text: root.busy ? "Claude está trabajando…" : "Escríbele a Claude (Shift+Enter: nueva línea)";
                 color: Theme.outline;
                 font-size: 13px;
-                vertical-alignment: center;
-                width: parent.width;
-                height: parent.height;
             }
         }
-        VerticalLayout {
-            alignment: center;
-            if root.busy: GhostButton {
-                text: "Interrumpir";
-                clicked => { root.stop(); }
+
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 6px;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                PickerPill {
+                    title: "Modo";
+                    value-label: root.mode-label();
+                    open: root.open-picker == "mode";
+                    clicked => { root.toggle("mode"); }
+                }
             }
-            if !root.busy: PrimaryButton {
-                text: "Enviar";
-                clicked => {
-                    if (input.text != "") {
-                        root.send(input.text);
-                        input.text = "";
-                    }
+            VerticalLayout {
+                alignment: center;
+                PickerPill {
+                    title: "Modelo";
+                    value-label: root.model-label();
+                    open: root.open-picker == "model";
+                    clicked => { root.toggle("model"); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                PickerPill {
+                    title: "Esfuerzo";
+                    value-label: root.effort-label();
+                    open: root.open-picker == "effort";
+                    clicked => { root.toggle("effort"); }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                if root.busy: IconButton {
+                    icon: Icons.stop;
+                    label: "Interrumpir";
+                    danger: true;
+                    clicked => { root.stop(); }
+                }
+                if !root.busy: IconButton {
+                    icon: Icons.send;
+                    label: "Enviar";
+                    clicked => { root.submit(); }
                 }
             }
         }
@@ -1900,6 +2224,22 @@ export component AppWindow inherits Window {
     in property <bool> live-busy;
     in property <string> live-permission;
     in property <bool> live-can-always;
+    // The sub-agent asking ("" for the main agent) and requests waiting behind.
+    in property <string> live-permission-agent;
+    in property <int> live-queued;
+    in property <[SubagentRow]> subagents;
+    // The selected session's own branch ("" when it works in the project folder).
+    in property <string> detail-branch;
+    // What removing that branch would lose; asks before doing it.
+    in-out property <string> worktree-warning;
+    in property <bool> isolate-sessions: true;
+    callback remove-worktree(bool);
+    callback set-isolate-sessions(bool);
+    in property <string> live-mode;
+    in property <string> live-model;
+    in property <string> live-effort;
+    // kind: "mode" | "model" | "effort"; value in Claude Code's names.
+    callback set-live-option(string, string);
     callback send-message(string);
     callback interrupt-live();
     // "allow" | "always" | "deny"
@@ -2012,8 +2352,10 @@ export component AppWindow inherits Window {
                         clicked => { root.select-session(""); }
                     }
                     NewSessionEntry {
+                        isolate: root.isolate-sessions;
                         pick-folder => { root.new-session-pick(); }
                         no-project => { root.new-session-no-project(); }
+                        set-isolate(on) => { root.set-isolate-sessions(on); }
                     }
                     SearchBox {
                         text <=> root.search;
@@ -2253,7 +2595,18 @@ export component AppWindow inherits Window {
                         clicked => { root.delete-session(false); }
                     }
                 }
+                if root.selected-session != "" && root.detail-branch != "": VerticalLayout {
+                    alignment: center;
+                    GhostButton {
+                        text: "Eliminar rama";
+                        clicked => { root.remove-worktree(false); }
+                    }
+                }
                 Rectangle { horizontal-stretch: 1; }
+                if root.detail-branch != "": VerticalLayout {
+                    alignment: center;
+                    Tag { label: "⑂ " + root.detail-branch; tone: Theme.secondary; }
+                }
             }
 
             if root.continue-warning != "": Rectangle {
@@ -2318,6 +2671,40 @@ export component AppWindow inherits Window {
                             text: "Eliminar";
                             danger: true;
                             clicked => { root.delete-session(true); }
+                        }
+                    }
+                }
+            }
+
+            if root.worktree-warning != "": Rectangle {
+                background: Theme.error.transparentize(0.9);
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.error.transparentize(0.6);
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    Text {
+                        text: root.worktree-warning;
+                        color: Theme.on-surface;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        GhostButton {
+                            text: "Cancelar";
+                            clicked => { root.worktree-warning = ""; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        PrimaryButton {
+                            text: "Eliminar rama igual";
+                            danger: true;
+                            clicked => { root.remove-worktree(true); }
                         }
                     }
                 }
@@ -2521,7 +2908,20 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ---- Pinned to the bottom: what Claude asks, and where you answer ----
+            // ---- Pinned to the bottom: sub-agents, what Claude asks, where you answer ----
+            if root.live && root.subagents.length > 0: VerticalLayout {
+                spacing: 6px;
+                SectionLabel { text: "SUBAGENTES (" + root.subagents.length + ")"; }
+                Flickable {
+                    height: 96px;
+                    content-width: root.subagents.length * 268px - 8px;
+                    for agent[i] in root.subagents: SubagentCard {
+                        x: i * 268px;
+                        y: 0px;
+                        agent: agent;
+                    }
+                }
+            }
             if root.live && root.live-permission != "": Rectangle {
                 background: Theme.tertiary.transparentize(0.88);
                 border-radius: 10px;
@@ -2538,7 +2938,11 @@ export component AppWindow inherits Window {
                         }
                         Text {
                             horizontal-stretch: 1;
-                            text: "Claude quiere: " + root.live-permission;
+                            text: (root.live-permission-agent != ""
+                                    ? "Subagente «" + root.live-permission-agent + "» quiere: "
+                                    : "Claude quiere: ")
+                                + root.live-permission
+                                + (root.live-queued > 0 ? "  (+" + root.live-queued + " en cola)" : "");
                             color: Theme.on-surface;
                             font-size: 13px;
                             wrap: word-wrap;
@@ -2583,6 +2987,10 @@ export component AppWindow inherits Window {
             }
             if root.live: Composer {
                 busy: root.live-busy;
+                mode: root.live-mode;
+                model: root.live-model;
+                effort: root.live-effort;
+                set-option(kind, value) => { root.set-live-option(kind, value); }
                 send(text) => { root.send-message(text); }
                 stop => { root.interrupt-live(); }
             }

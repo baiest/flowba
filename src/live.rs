@@ -6,9 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use flowba::application::live::{LiveState, PermissionPrompt};
-use flowba::application::ports::{AgentControl, AgentHost, HostError};
-use flowba::domain::{AgentEvent, PermissionAnswer, SessionId};
+use flowba::application::live::{LiveState, PermissionPrompt, Subagent};
+use flowba::application::ports::{AgentControl, AgentHost, HostError, SessionStore};
+use flowba::domain::{
+    AgentEvent, EFFORTS, MODELS, PERMISSION_MODES, PermissionAnswer, SessionId, SessionOptions,
+    Worktree,
+};
+use flowba::infrastructure::git_worktrees::{claude_worktree_repo, hide_claude_worktrees};
 
 struct Entry {
     /// Stands for the session until Claude Code names it (first message).
@@ -17,6 +21,10 @@ struct Entry {
     control: Box<dyn AgentControl>,
     events: Receiver<AgentEvent>,
     state: LiveState,
+    options: SessionOptions,
+    /// The worktree Claude moved into before Claude Code named the session;
+    /// recorded once it does.
+    worktree: Option<Worktree>,
 }
 
 impl Entry {
@@ -41,26 +49,67 @@ pub struct LiveView {
     /// The tool running now.
     pub tool: Option<String>,
     pub permission: Option<PermissionPrompt>,
+    /// Requests waiting behind the one shown.
+    pub queued_permissions: usize,
+    pub subagents: Vec<Subagent>,
+    pub options: SessionOptions,
+}
+
+/// One of the three things the composer's pickers change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionKind {
+    Mode,
+    Model,
+    Effort,
+}
+
+impl OptionKind {
+    pub fn parse(kind: &str) -> Option<Self> {
+        match kind {
+            "mode" => Some(Self::Mode),
+            "model" => Some(Self::Model),
+            "effort" => Some(Self::Effort),
+            _ => None,
+        }
+    }
+
+    fn allowed(self) -> &'static [&'static str] {
+        match self {
+            Self::Mode => &PERMISSION_MODES,
+            Self::Model => &MODELS,
+            Self::Effort => &EFFORTS,
+        }
+    }
 }
 
 pub struct LiveSessions {
     host: Arc<dyn AgentHost>,
+    /// Where each session's options are kept, so a resume runs it the same way.
+    store: Arc<dyn SessionStore>,
     entries: RefCell<Vec<Entry>>,
     next: Cell<u32>,
 }
 
 impl LiveSessions {
-    pub fn new(host: Arc<dyn AgentHost>) -> Self {
+    pub fn new(host: Arc<dyn AgentHost>, store: Arc<dyn SessionStore>) -> Self {
         Self {
             host,
+            store,
             entries: RefCell::default(),
             next: Cell::new(1),
         }
     }
 
     /// Starts a new conversation in `cwd`; returns the key to select it by.
-    pub fn start(&self, cwd: &Path) -> Result<String, HostError> {
-        let handle = self.host.start(cwd, None)?;
+    /// `isolate`: Claude moves to a branch of its own before changing code.
+    pub fn start(
+        &self,
+        cwd: &Path,
+        options: SessionOptions,
+        isolate: bool,
+    ) -> Result<String, HostError> {
+        let options = options.sanitized();
+        let handle = self.host.start(cwd, None, &options, isolate)?;
         let local = format!("new-{}", self.next.get());
         self.next.set(self.next.get() + 1);
         self.entries.borrow_mut().push(Entry {
@@ -69,6 +118,8 @@ impl LiveSessions {
             control: handle.control,
             events: handle.events,
             state: LiveState::default(),
+            options,
+            worktree: None,
         });
         Ok(local)
     }
@@ -78,22 +129,40 @@ impl LiveSessions {
         self.entries.borrow().iter().any(|e| e.is(session))
     }
 
-    /// Reopens an existing conversation inside Flowba. Its id is known from
+    /// Reopens an existing conversation inside Flowba, with the options it
+    /// last ran with (`fallback` if Flowba never ran it). Its id is known from
     /// the start, so it is selected by that id.
-    pub fn resume(&self, cwd: &Path, session: &SessionId) -> Result<(), HostError> {
+    pub fn resume(
+        &self,
+        cwd: &Path,
+        session: &SessionId,
+        fallback: SessionOptions,
+        isolate: bool,
+    ) -> Result<(), HostError> {
         if self.runs(session.as_str()) {
             return Ok(());
         }
-        let handle = self.host.start(cwd, Some(session))?;
+        let options = match self.store.options(session) {
+            Ok(Some(stored)) => stored.sanitized(),
+            Ok(None) => fallback.sanitized(),
+            Err(e) => {
+                crate::log_error(format!(
+                    "cannot read the options of {}: {}",
+                    session.as_str(),
+                    e.message()
+                ));
+                fallback.sanitized()
+            }
+        };
+        let handle = self.host.start(cwd, Some(session), &options, isolate)?;
         self.entries.borrow_mut().push(Entry {
             local: session.as_str().to_string(),
             cwd: cwd.to_path_buf(),
             control: handle.control,
             events: handle.events,
-            state: LiveState {
-                session: Some(session.clone()),
-                ..LiveState::default()
-            },
+            state: LiveState::for_session(session.clone()),
+            options,
+            worktree: None,
         });
         Ok(())
     }
@@ -104,13 +173,76 @@ impl LiveSessions {
         let mut named = Vec::new();
         for entry in self.entries.borrow_mut().iter_mut() {
             while let Ok(event) = entry.events.try_recv() {
-                if let AgentEvent::Started { session } = &event {
-                    named.push((entry.local.clone(), session.clone()));
+                match &event {
+                    AgentEvent::Started { session } => {
+                        named.push((entry.local.clone(), session.clone()));
+                        self.remember(session, &entry.options);
+                        if let Some(worktree) = entry.worktree.take()
+                            && let Err(e) = self.store.save_worktree(session, &worktree)
+                        {
+                            crate::log_error(format!(
+                                "cannot record the worktree of {}: {}",
+                                session.as_str(),
+                                e.message()
+                            ));
+                        }
+                    }
+                    AgentEvent::WorktreeEntered { path, branch } => {
+                        let repo_root = claude_worktree_repo(path)
+                            .unwrap_or_else(|| entry.cwd.display().to_string());
+                        // Its folder is inside the repository: keep it out of
+                        // the main checkout's `git status`.
+                        if let Err(e) = hide_claude_worktrees(Path::new(&repo_root)) {
+                            crate::log_error(format!(
+                                "cannot hide {repo_root}/.claude/worktrees: {e}"
+                            ));
+                        }
+                        let worktree = Worktree {
+                            repo_root,
+                            path: path.clone(),
+                            branch: branch.clone(),
+                            base: String::new(),
+                        };
+                        entry.cwd = PathBuf::from(path);
+                        match &entry.state.session {
+                            Some(session) => {
+                                if let Err(e) = self.store.save_worktree(session, &worktree) {
+                                    crate::log_error(format!(
+                                        "cannot record the worktree of {}: {}",
+                                        session.as_str(),
+                                        e.message()
+                                    ));
+                                }
+                            }
+                            None => entry.worktree = Some(worktree),
+                        }
+                    }
+                    AgentEvent::ModeChanged { mode }
+                        if *mode != entry.options.mode
+                            && PERMISSION_MODES.contains(&mode.as_str()) =>
+                    {
+                        entry.options.mode = mode.clone();
+                        if let Some(session) = &entry.state.session {
+                            self.remember(session, &entry.options);
+                        }
+                    }
+                    _ => {}
                 }
                 entry.state.apply(&event);
             }
         }
         named
+    }
+
+    /// Stores a session's options; a failure only costs the next resume them.
+    fn remember(&self, session: &SessionId, options: &SessionOptions) {
+        if let Err(e) = self.store.save_options(session, options) {
+            crate::log_error(format!(
+                "cannot save the options of {}: {}",
+                session.as_str(),
+                e.message()
+            ));
+        }
     }
 
     pub fn view(&self, selected: &str) -> Option<LiveView> {
@@ -123,7 +255,10 @@ impl LiveSessions {
             failed: entry.state.failed,
             text: entry.state.text.clone(),
             tool: entry.state.tool.as_ref().map(|(_, s)| s.clone()),
-            permission: entry.state.permission.clone(),
+            permission: entry.state.permission().cloned(),
+            queued_permissions: entry.state.permissions.len().saturating_sub(1),
+            subagents: entry.state.subagents.clone(),
+            options: entry.options.clone(),
         })
     }
 
@@ -147,13 +282,52 @@ impl LiveSessions {
         entry.control.interrupt()
     }
 
+    /// Changes the mode, model or effort of the selected session, on the
+    /// running process and for its next resume. Returns the options now in
+    /// force.
+    pub fn set_option(
+        &self,
+        selected: &str,
+        kind: OptionKind,
+        value: &str,
+    ) -> Result<SessionOptions, HostError> {
+        if !kind.allowed().contains(&value) {
+            return Err(HostError::InvalidOption(value.to_string()));
+        }
+        let mut entries = self.entries.borrow_mut();
+        let entry = entries
+            .iter_mut()
+            .find(|e| e.is(selected))
+            .ok_or(HostError::Closed)?;
+        match kind {
+            OptionKind::Mode => {
+                entry.control.set_permission_mode(value)?;
+                entry.options.mode = value.to_string();
+            }
+            OptionKind::Model => {
+                entry
+                    .control
+                    .set_model(if value.is_empty() { "default" } else { value })?;
+                entry.options.model = value.to_string();
+            }
+            OptionKind::Effort => {
+                entry.control.set_effort(value)?;
+                entry.options.effort = value.to_string();
+            }
+        }
+        if let Some(session) = &entry.state.session {
+            self.remember(session, &entry.options);
+        }
+        Ok(entry.options.clone())
+    }
+
     pub fn answer(&self, selected: &str, answer: PermissionAnswer) -> Result<(), HostError> {
         let mut entries = self.entries.borrow_mut();
         let entry = entries
             .iter_mut()
             .find(|e| e.is(selected))
             .ok_or(HostError::Closed)?;
-        let Some(prompt) = entry.state.permission.take() else {
+        let Some(prompt) = entry.state.take_permission() else {
             return Ok(());
         };
         entry.control.answer_permission(
