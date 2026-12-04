@@ -56,6 +56,77 @@ pub fn safe_name(name: &str) -> String {
     }
 }
 
+/// The longest branch name Flowba makes from a title, without the prefix.
+const SLUG_MAX: usize = 40;
+
+/// A branch name from free text: lowercase, accents dropped, words joined by
+/// `-`, cut at a word boundary. "Arreglar el login (móvil)" → `arreglar-el-login-movil`.
+pub fn branch_slug(text: &str) -> String {
+    let folded: String = text
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' | 'Á' | 'À' | 'Ä' | 'Â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'Ó' | 'Ò' | 'Ö' | 'Ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'u',
+            'ñ' | 'Ñ' => 'n',
+            'ç' | 'Ç' => 'c',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect();
+    let mut slug = String::new();
+    for word in folded
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        let extra = if slug.is_empty() {
+            word.len()
+        } else {
+            word.len() + 1
+        };
+        if slug.len() + extra > SLUG_MAX {
+            if slug.is_empty() {
+                slug.push_str(&word[..SLUG_MAX]);
+            }
+            break;
+        }
+        if !slug.is_empty() {
+            slug.push('-');
+        }
+        slug.push_str(word);
+    }
+    slug
+}
+
+/// A branch still named after when it was made (`flowba/20261204-153000`,
+/// maybe `-2`): waiting for a name that says what it is for.
+pub fn is_placeholder(branch: &str) -> bool {
+    let Some(rest) = branch.strip_prefix(BRANCH_PREFIX) else {
+        return false;
+    };
+    let mut parts = rest.split('-');
+    let date = parts.next().unwrap_or("");
+    let time = parts.next().unwrap_or("");
+    let digits = |s: &str, n: usize| s.len() == n && s.chars().all(|c| c.is_ascii_digit());
+    digits(date, 8)
+        && digits(time, 6)
+        && parts.all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn branch_exists(repo: &Path, branch: &str) -> bool {
+    run(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .is_ok()
+}
+
 impl WorktreeManager for GitWorktrees {
     fn repo_root(&self, dir: &Path) -> Option<PathBuf> {
         let root = run(dir, &["rev-parse", "--show-toplevel"]).ok()?;
@@ -146,6 +217,31 @@ impl WorktreeManager for GitWorktrees {
         Ok(WorktreeStatus {
             dirty_files,
             unmerged_commits,
+        })
+    }
+
+    fn rename(&self, w: &Worktree, name: &str) -> Result<Worktree, WorktreeError> {
+        let slug = branch_slug(name);
+        if slug.is_empty() {
+            return Err(WorktreeError::Failed(format!("no branch name in {name:?}")));
+        }
+        let repo = Path::new(&w.repo_root);
+        let branch = (1..100)
+            .map(|n| {
+                if n == 1 {
+                    format!("{BRANCH_PREFIX}{slug}")
+                } else {
+                    format!("{BRANCH_PREFIX}{slug}-{n}")
+                }
+            })
+            .find(|b| *b == w.branch || !branch_exists(repo, b))
+            .ok_or_else(|| WorktreeError::Failed(format!("no free name for {slug}")))?;
+        if branch != w.branch {
+            run(repo, &["branch", "-m", &w.branch, &branch])?;
+        }
+        Ok(Worktree {
+            branch,
+            ..w.clone()
         })
     }
 

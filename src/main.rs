@@ -20,11 +20,12 @@ use chrono::Local;
 use flowba::application::changes::{ChangeSource, ChangesResult, FileChange, proposed_change};
 use flowba::application::forget::forget_session;
 use flowba::application::live::PermissionPrompt;
+use flowba::application::normalize::short_prompt;
 use flowba::application::observer::EventBus;
 use flowba::application::observers::TimelineFeed;
 use flowba::application::overview::{
     Activity, FinishNotifier, Need, SessionCard, apply_worktrees, build_cards, filter_cards,
-    summarize_latest_turn,
+    same_folder, summarize_latest_turn,
 };
 use flowba::application::poller::StorePoller;
 use flowba::application::ports::{
@@ -45,7 +46,7 @@ use flowba::infrastructure::error_log::{
     self, APP_LOG_FILE, CLAUDE_LOG_FILE, ErrorLog, panic_message, panic_report,
 };
 use flowba::infrastructure::git_changes::GitChanges;
-use flowba::infrastructure::git_worktrees::GitWorktrees;
+use flowba::infrastructure::git_worktrees::{GitWorktrees, is_placeholder};
 use flowba::infrastructure::github_releases::GitHubReleases;
 use flowba::infrastructure::hook_setup::{HookSetup, HookState, shipped_hook};
 use flowba::infrastructure::memory::{
@@ -115,6 +116,9 @@ fn local_offset_secs() -> i32 {
 /// UI state that lives on the Slint thread.
 /// How often the open Cambios view re-reads `git diff`.
 const CHANGES_EVERY: Duration = Duration::from_secs(2);
+/// How often the selected session's folder is checked for changes, to show
+/// "Cambios" only when there is something to see.
+const DIRTY_EVERY: Duration = Duration::from_secs(5);
 
 struct Screen {
     app: slint::Weak<AppWindow>,
@@ -125,6 +129,7 @@ struct Screen {
     clock: SystemClock,
     rows: Rc<VecModel<TimelineRow>>,
     sidebar: Rc<VecModel<SidebarRow>>,
+    folders: Rc<VecModel<FolderRow>>,
     inbox: Rc<VecModel<AttentionRow>>,
     expanded: RefCell<HashSet<String>>,
     labels: RefCell<HashMap<SessionId, String>>,
@@ -156,8 +161,13 @@ struct Screen {
     changes_at: Cell<Option<std::time::Instant>>,
     change_files: Rc<VecModel<ChangeFile>>,
     change_lines: Rc<VecModel<DiffRow>>,
-    /// Folders folded in the sidebar (by working directory).
-    folded: RefCell<HashSet<String>>,
+    /// The background check for uncommitted changes: (session, has changes).
+    dirty_rx: RefCell<Option<Receiver<(String, bool)>>>,
+    dirty_at: Cell<Option<std::time::Instant>>,
+    /// Last known answer per session.
+    dirty: RefCell<HashMap<String, bool>>,
+    /// Sessions whose branch Flowba already tried to name.
+    branch_named: RefCell<HashSet<SessionId>>,
     titles: RefCell<TitleRefresher>,
     /// Requests for the thread that asks Claude Code for session names.
     title_requests: Sender<(SessionId, TitleRequest)>,
@@ -273,17 +283,7 @@ impl Screen {
             return;
         }
         let selected = app.get_selected_session().to_string();
-        let cwd = match self.live.view(&selected) {
-            Some(view) => Some(view.cwd),
-            None => self
-                .sessions
-                .list()
-                .unwrap_or_default()
-                .into_iter()
-                .find(|s| s.id.as_str() == selected)
-                .map(|s| PathBuf::from(s.cwd)),
-        };
-        let Some(cwd) = cwd else {
+        let Some(cwd) = self.session_cwd(&selected) else {
             return;
         };
         app.set_changes_folder(cwd.display().to_string().into());
@@ -294,6 +294,150 @@ impl Screen {
         std::thread::spawn(move || {
             let _ = tx.send(source.changes(&cwd));
         });
+    }
+
+    /// Where a session works: its live process's folder, or the stored one.
+    fn session_cwd(&self, selected: &str) -> Option<PathBuf> {
+        match self.live.view(selected) {
+            Some(view) => Some(view.cwd),
+            None => self
+                .sessions
+                .list()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|s| s.id.as_str() == selected)
+                .map(|s| PathBuf::from(s.cwd)),
+        }
+    }
+
+    /// "Cambios" shows only when the selected session's folder has changes;
+    /// `git` runs on its own thread every few seconds.
+    fn keep_dirty_fresh(&self, app: &AppWindow) {
+        let answer = match self.dirty_rx.borrow().as_ref().map(Receiver::try_recv) {
+            Some(Ok(answer)) => Some(Ok(answer)),
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Some(Err(())),
+            _ => None,
+        };
+        if let Some(answer) = answer {
+            *self.dirty_rx.borrow_mut() = None;
+            if let Ok((session, dirty)) = answer {
+                self.dirty.borrow_mut().insert(session, dirty);
+            }
+        }
+        let selected = app.get_selected_session().to_string();
+        let known = self.dirty.borrow().get(&selected).copied();
+        app.set_has_changes(known.unwrap_or(false));
+        if selected.is_empty() || self.dirty_rx.borrow().is_some() {
+            return;
+        }
+        let due = known.is_none()
+            || self
+                .dirty_at
+                .get()
+                .is_none_or(|at| at.elapsed() >= DIRTY_EVERY);
+        if !due {
+            return;
+        }
+        let Some(cwd) = self.session_cwd(&selected) else {
+            return;
+        };
+        self.dirty_at.set(Some(std::time::Instant::now()));
+        let source = self.changes.clone();
+        let (tx, rx) = channel();
+        *self.dirty_rx.borrow_mut() = Some(rx);
+        std::thread::spawn(move || {
+            // Outside git there is nothing to show either.
+            let dirty = source.changes(&cwd).is_ok_and(|files| !files.is_empty());
+            let _ = tx.send((selected, dirty));
+        });
+    }
+
+    /// A session's branch starts with a provisional name (its date); once the
+    /// session has a title that says what it is about, the branch takes it.
+    /// Once per session: a failure is logged, not retried every refresh.
+    fn name_branches(
+        &self,
+        prefs: &Preferences,
+        sessions: &[Session],
+        worktrees: &[(SessionId, Worktree)],
+    ) {
+        for (id, w) in worktrees {
+            if !is_placeholder(&w.branch) || self.branch_named.borrow().contains(id) {
+                continue;
+            }
+            let Some(session) = sessions.iter().find(|s| &s.id == id) else {
+                continue;
+            };
+            let (Some(title), Some(source)) = (&session.digest.title, session.digest.title_source)
+            else {
+                continue;
+            };
+            // The first prompt is only a stand-in while a better title comes.
+            if source == TitleSource::Prompt && prefs.generate_titles() {
+                continue;
+            }
+            self.branch_named.borrow_mut().insert(id.clone());
+            match self.worktrees.rename(w, title) {
+                Ok(named) => {
+                    if let Err(e) = self.sessions.save_worktree(id, &named) {
+                        log_error(format!(
+                            "cannot save the branch of {}: {}",
+                            id.as_str(),
+                            e.message()
+                        ));
+                    }
+                }
+                Err(e) => log_error(format!("cannot rename the branch {}: {e}", w.branch)),
+            }
+        }
+    }
+
+    /// Removes the branch of every session in `folder` that would lose
+    /// nothing; sessions open in Flowba keep theirs.
+    fn clean_branches(&self, folder: &str) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let worktrees = match self.sessions.worktrees() {
+            Ok(w) => w,
+            Err(e) => {
+                show_launch(
+                    &app,
+                    format!("No se pudieron leer las ramas: {}", e.message()),
+                    false,
+                );
+                return;
+            }
+        };
+        let (mut removed, mut kept) = (0, 0);
+        for (id, w) in worktrees
+            .iter()
+            .filter(|(_, w)| same_folder(&w.repo_root, folder))
+        {
+            let clean = self.worktrees.status(w).is_ok_and(|s| s.is_clean());
+            if !clean || self.live.view(id.as_str()).is_some() {
+                kept += 1;
+                continue;
+            }
+            match self.worktrees.remove(w, false) {
+                Ok(()) => {
+                    removed += 1;
+                    if let Err(e) = self.sessions.delete_worktree(id) {
+                        log_error(format!(
+                            "cannot forget the worktree of {}: {}",
+                            id.as_str(),
+                            e.message()
+                        ));
+                    }
+                }
+                Err(e) => {
+                    kept += 1;
+                    log_error(format!("cannot remove the worktree {}: {e}", w.path));
+                }
+            }
+        }
+        show_launch(&app, gui::cleaned_branches(removed, kept), true);
+        self.refresh(true);
     }
 
     /// While the view is open the changes follow the files on their own.
@@ -324,6 +468,9 @@ impl Screen {
         match answer {
             Ok(files) => {
                 app.set_changes_error("".into());
+                self.dirty
+                    .borrow_mut()
+                    .insert(app.get_selected_session().to_string(), !files.is_empty());
                 if *self.change_data.borrow() == files {
                     return;
                 }
@@ -712,15 +859,23 @@ impl Screen {
         let prefs = Preferences::load(&self.prefs_path);
         self.notify_finished_turns(&app, &prefs, &cards, &timeline);
         self.request_titles(&prefs, &sessions, &timeline);
+        self.name_branches(&prefs, &sessions, &worktrees);
 
-        gui::sync_in_place(
-            &self.sidebar,
-            gui::grouped_rows(
-                &filter_cards(&cards, &app.get_search()),
-                &self.folded.borrow(),
-            ),
-        );
+        let every_folder = gui::folder_rows(&cards);
+        let mut folder = app.get_selected_folder().to_string();
+        let picked = every_folder.iter().find(|f| f.cwd.as_str() == folder);
+        if picked.is_none() && !folder.is_empty() {
+            // Its last session was deleted.
+            folder.clear();
+            app.set_selected_folder("".into());
+        }
+        app.set_folder_title(picked.map(|f| f.title.clone()).unwrap_or_default());
+        app.set_folder_branches(picked.map_or(0, |f| f.branches));
+        let visible = filter_cards(&cards, &app.get_search());
+        gui::sync_in_place(&self.folders, gui::folder_rows(&visible));
+        gui::sync_in_place(&self.sidebar, gui::folder_cards(&visible, &folder));
         self.show_detail(&app, &cards, &timeline);
+        self.keep_dirty_fresh(&app);
         let counts = gui::status_counts(&sessions);
         app.set_total_sessions(i32::try_from(sessions.len()).unwrap_or(i32::MAX));
         app.set_count_active(counts.active);
@@ -811,6 +966,7 @@ impl Screen {
             return;
         }
         *self.perm_shown.borrow_mut() = prompt.request_id.clone();
+        app.set_permission_expanded(false);
         let cwd = view.cwd.clone();
         let read = |path: &str| {
             let p = Path::new(path);
@@ -854,13 +1010,20 @@ impl Screen {
                 .is_some_and(PermissionPrompt::can_allow_always),
         );
         self.show_permission_diff(app, &view);
-        app.set_live_permission(
-            view.permission
-                .as_ref()
-                .map(|p| p.summary.clone())
-                .unwrap_or_default()
-                .into(),
-        );
+        let (short, detail) = view
+            .permission
+            .as_ref()
+            .map(|p| {
+                let input: serde_json::Value = serde_json::from_str(&p.input).unwrap_or_default();
+                let detail = input
+                    .get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .map_or_else(|| p.summary.clone(), str::to_string);
+                (short_prompt(&p.tool, &input), detail)
+            })
+            .unwrap_or_default();
+        app.set_live_permission(short.into());
+        app.set_live_permission_detail(detail.into());
         app.set_live_permission_agent(
             view.permission
                 .as_ref()
@@ -1095,6 +1258,7 @@ fn main() -> Result<(), slint::PlatformError> {
         clock: SystemClock,
         rows: Rc::new(VecModel::default()),
         sidebar: Rc::new(VecModel::default()),
+        folders: Rc::new(VecModel::default()),
         inbox: Rc::new(VecModel::default()),
         expanded: RefCell::default(),
         labels: RefCell::default(),
@@ -1123,7 +1287,10 @@ fn main() -> Result<(), slint::PlatformError> {
         changes_at: Cell::new(None),
         change_files: Rc::new(VecModel::default()),
         change_lines: Rc::new(VecModel::default()),
-        folded: RefCell::default(),
+        dirty_rx: RefCell::default(),
+        dirty_at: Cell::new(None),
+        dirty: RefCell::default(),
+        branch_named: RefCell::default(),
         titles: RefCell::new(TitleRefresher::new(SystemClock.now_millis())),
         title_requests,
     });
@@ -1364,6 +1531,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     app.set_timeline(ModelRc::from(screen.rows.clone()));
     app.set_sidebar(ModelRc::from(screen.sidebar.clone()));
+    app.set_folders(ModelRc::from(screen.folders.clone()));
     app.set_change_files(ModelRc::from(screen.change_files.clone()));
     app.set_change_lines(ModelRc::from(screen.change_lines.clone()));
     app.set_perm_lines(ModelRc::from(screen.perm_lines.clone()));
@@ -1464,18 +1632,9 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    app.on_toggle_group({
+    app.on_clean_branches({
         let screen = screen.clone();
-        move |cwd| {
-            {
-                let mut folded = screen.folded.borrow_mut();
-                let key = cwd.to_string();
-                if !folded.remove(&key) {
-                    folded.insert(key);
-                }
-            }
-            screen.refresh(false);
-        }
+        move |folder| screen.clean_branches(folder.as_str())
     });
 
     app.on_toggle_event({

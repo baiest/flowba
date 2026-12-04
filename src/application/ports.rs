@@ -121,6 +121,9 @@ pub trait WorktreeManager: Send + Sync {
     /// folder under `parent`. `name` names both.
     fn create(&self, repo: &Path, parent: &Path, name: &str) -> Result<Worktree, WorktreeError>;
     fn status(&self, worktree: &Worktree) -> Result<WorktreeStatus, WorktreeError>;
+    /// Renames the branch after what the session works on (`name` is free
+    /// text, such as its title); the folder stays. Returns the new state.
+    fn rename(&self, worktree: &Worktree, name: &str) -> Result<Worktree, WorktreeError>;
     /// Removes the folder and deletes the branch. Without `force`, refuses
     /// when [`WorktreeStatus::is_clean`] is false.
     fn remove(&self, worktree: &Worktree, force: bool) -> Result<(), WorktreeError>;

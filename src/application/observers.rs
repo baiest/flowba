@@ -295,17 +295,15 @@ impl EventObserver for AttentionDetector {
         let e = &event.data;
         match &e.kind {
             EventKind::PermissionRequested => {
-                let what = e
-                    .command
-                    .as_deref()
-                    .or(e.tool_name.as_deref())
-                    .unwrap_or("una herramienta");
-                let tool = e.tool_name.as_deref().unwrap_or("herramienta");
-                self.raise(
-                    event,
-                    AttentionKind::Permission,
-                    format!("Claude necesita permiso para usar {tool}: {what}"),
-                )
+                let tool = e.tool_name.as_deref().unwrap_or("una herramienta");
+                // One short line; the full command is in the timeline.
+                let what = crate::application::normalize::short_action(
+                    tool,
+                    e.command.as_deref(),
+                    e.files.first().map(String::as_str),
+                    None,
+                );
+                self.raise(event, AttentionKind::Permission, format!("Permiso: {what}"))
             }
             EventKind::Notification => match e.subtype.as_deref() {
                 Some("permission_prompt") => {
