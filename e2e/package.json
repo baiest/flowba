@@ -9,6 +9,7 @@
   },
   "devDependencies": {
     "appium": "^3.0.0",
+    "appium-novawindows-driver": "^1.5.0",
     "webdriverio": "^9.0.0"
   }
 }

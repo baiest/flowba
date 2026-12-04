@@ -65,14 +65,49 @@ fn spawn_reader() -> Receiver<Value> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-            if let Ok(v) = serde_json::from_str::<Value>(&line)
-                && tx.send(v).is_err()
-            {
-                break;
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                log_control(&v);
+                if tx.send(v).is_err() {
+                    break;
+                }
             }
         }
     });
     rx
+}
+
+/// Notes mode, model and effort switches in `$FLOWBA_DATA_DIR/controls.log`,
+/// one `subtype value` per line, so a test can see what reached the process.
+fn log_control(v: &Value) {
+    if v["type"] != "control_request" {
+        return;
+    }
+    let req = &v["request"];
+    let value = match req["subtype"].as_str() {
+        Some("set_permission_mode") => req["mode"].as_str(),
+        Some("set_model") => req["model"].as_str(),
+        Some("apply_flag_settings") => {
+            Some(req["settings"]["effortLevel"].as_str().unwrap_or("default"))
+        }
+        _ => None,
+    };
+    if let (Some(subtype), Some(value)) = (req["subtype"].as_str(), value) {
+        log_line(&format!("{subtype} {value}"));
+    }
+}
+
+/// One line in `$FLOWBA_DATA_DIR/controls.log` (nothing without that variable).
+fn log_line(line: &str) {
+    let Some(dir) = std::env::var_os("FLOWBA_DATA_DIR") else {
+        return;
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(PathBuf::from(dir).join("controls.log"))
+    {
+        let _ = writeln!(f, "{line}");
+    }
 }
 
 fn message_text(v: &Value) -> String {
@@ -84,6 +119,8 @@ fn message_text(v: &Value) -> String {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // How Flowba launched it (model, effort, permission mode...).
+    log_line(&format!("launch {}", args[1..].join(" ")));
     let resume = args
         .iter()
         .position(|a| a == "--resume")

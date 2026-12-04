@@ -318,6 +318,53 @@ pub fn project_name_from_cwd(cwd: &str) -> String {
         .unwrap_or_else(|| "(sin proyecto)".to_string())
 }
 
+/// How a Claude Code session Flowba runs is launched: model, effort and
+/// permission mode, with Claude Code's own names. An empty model or effort
+/// leaves Claude Code's default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionOptions {
+    pub model: String,
+    pub effort: String,
+    pub mode: String,
+}
+
+/// Permission modes Flowba offers: asks first (manual), accepts file edits,
+/// plans without touching anything, or lets Claude's classifier decide.
+pub const PERMISSION_MODES: [&str; 4] = ["default", "acceptEdits", "plan", "auto"];
+/// Model aliases Flowba offers; empty is Claude Code's default.
+pub const MODELS: [&str; 5] = ["", "fable", "opus", "sonnet", "haiku"];
+/// Effort levels Flowba offers; empty is Claude Code's default.
+pub const EFFORTS: [&str; 6] = ["", "low", "medium", "high", "xhigh", "max"];
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            effort: String::new(),
+            mode: PERMISSION_MODES[0].to_string(),
+        }
+    }
+}
+
+impl SessionOptions {
+    /// The same options with anything Flowba does not offer replaced by the
+    /// default (stored values may come from another version).
+    pub fn sanitized(&self) -> Self {
+        let pick = |value: &str, allowed: &[&str], fallback: &str| {
+            if allowed.contains(&value) {
+                value.to_string()
+            } else {
+                fallback.to_string()
+            }
+        };
+        Self {
+            model: pick(&self.model, &MODELS, ""),
+            effort: pick(&self.effort, &EFFORTS, ""),
+            mode: pick(&self.mode, &PERMISSION_MODES, PERMISSION_MODES[0]),
+        }
+    }
+}
+
 /// The person's answer to a permission request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionAnswer {
@@ -360,6 +407,11 @@ pub enum AgentEvent {
     TurnEnded {
         ok: bool,
         interrupted: bool,
+    },
+    /// Claude Code switched the permission mode by itself (for example
+    /// leaving plan mode once the plan is accepted).
+    ModeChanged {
+        mode: String,
     },
     /// The process is gone.
     Exited,

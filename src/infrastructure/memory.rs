@@ -10,7 +10,7 @@ use crate::application::ports::{
 };
 use crate::domain::{
     AttentionId, AttentionItem, AttentionKind, Event, EventId, Millis, NewAttention, NewEvent,
-    Session, SessionId, TitleSource,
+    Session, SessionId, SessionOptions, TitleSource,
 };
 
 fn lock<T>(m: &Mutex<T>) -> StoreResult<std::sync::MutexGuard<'_, T>> {
@@ -101,6 +101,7 @@ impl EventStore for InMemoryEventStore {
 #[derive(Default)]
 pub struct InMemorySessionStore {
     sessions: Mutex<HashMap<SessionId, Session>>,
+    options: Mutex<HashMap<SessionId, SessionOptions>>,
 }
 
 impl SessionStore for InMemorySessionStore {
@@ -130,7 +131,17 @@ impl SessionStore for InMemorySessionStore {
     }
 
     fn delete(&self, id: &SessionId) -> StoreResult<bool> {
+        lock(&self.options)?.remove(id);
         Ok(lock(&self.sessions)?.remove(id).is_some())
+    }
+
+    fn options(&self, id: &SessionId) -> StoreResult<Option<SessionOptions>> {
+        Ok(lock(&self.options)?.get(id).cloned())
+    }
+
+    fn save_options(&self, id: &SessionId, options: &SessionOptions) -> StoreResult<()> {
+        lock(&self.options)?.insert(id.clone(), options.clone());
+        Ok(())
     }
 
     fn set_title(

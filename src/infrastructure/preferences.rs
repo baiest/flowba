@@ -4,13 +4,16 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+
+use crate::domain::SessionOptions;
 
 pub const PREFERENCES_FILE: &str = "preferences.json";
 const CHECK_UPDATES: &str = "check_updates";
 const GENERATE_TITLES: &str = "generate_titles";
 const NOTIFY_FINISHED: &str = "notify_finished";
 const NOTIFY_AFTER_SECS: &str = "notify_after_secs";
+const SESSION_DEFAULTS: &str = "session_defaults";
 /// A turn shorter than this does not nag.
 pub const DEFAULT_NOTIFY_AFTER_SECS: u64 = 30;
 
@@ -89,5 +92,31 @@ impl Preferences {
 
     pub fn set_check_updates(&mut self, on: bool) {
         self.doc.insert(CHECK_UPDATES.into(), Value::Bool(on));
+    }
+
+    /// Model, effort and mode for new sessions: the last ones the person
+    /// picked (Claude Code's defaults until then).
+    pub fn session_defaults(&self) -> SessionOptions {
+        let saved = self.doc.get(SESSION_DEFAULTS);
+        let field = |key: &str| {
+            saved
+                .and_then(|v| v.get(key))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let defaults = SessionOptions::default();
+        SessionOptions {
+            model: field("model").unwrap_or(defaults.model),
+            effort: field("effort").unwrap_or(defaults.effort),
+            mode: field("mode").unwrap_or(defaults.mode),
+        }
+        .sanitized()
+    }
+
+    pub fn set_session_defaults(&mut self, options: &SessionOptions) {
+        self.doc.insert(
+            SESSION_DEFAULTS.into(),
+            json!({"model": options.model, "effort": options.effort, "mode": options.mode}),
+        );
     }
 }

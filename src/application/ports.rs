@@ -9,7 +9,7 @@ use std::sync::mpsc::Receiver;
 
 use crate::domain::{
     AgentEvent, AttentionId, AttentionItem, AttentionKind, Event, EventId, Millis, NewAttention,
-    NewEvent, PermissionAnswer, Session, SessionId, TitleSource,
+    NewEvent, PermissionAnswer, Session, SessionId, SessionOptions, TitleSource,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +78,10 @@ pub trait SessionStore: Send + Sync {
     fn set_last_message(&self, id: &SessionId, message: &str, at: Millis) -> StoreResult<bool>;
     /// The user opened the session. False if no such session.
     fn mark_seen(&self, id: &SessionId, at: Millis) -> StoreResult<bool>;
+    /// How Flowba last ran this session (none if it never did).
+    fn options(&self, id: &SessionId) -> StoreResult<Option<SessionOptions>>;
+    /// Insert or replace; kept even before the hook records the session.
+    fn save_options(&self, id: &SessionId, options: &SessionOptions) -> StoreResult<()>;
 }
 
 pub trait AttentionStore: Send + Sync {
@@ -108,6 +112,8 @@ pub enum HostError {
     Closed,
     /// Writing to the process failed.
     Io(String),
+    /// A model, effort or mode Flowba does not offer.
+    InvalidOption(String),
 }
 
 impl fmt::Display for HostError {
@@ -117,6 +123,7 @@ impl fmt::Display for HostError {
             Self::Spawn(e) => write!(f, "could not start Claude Code: {e}"),
             Self::Closed => f.write_str("the session is no longer running"),
             Self::Io(e) => write!(f, "could not talk to Claude Code: {e}"),
+            Self::InvalidOption(v) => write!(f, "option not offered: {v}"),
         }
     }
 }
@@ -132,7 +139,12 @@ pub struct AgentHandle {
 /// Runs Claude Code sessions without a terminal.
 pub trait AgentHost: Send + Sync {
     /// A new conversation in `cwd`, or `resume` an existing one.
-    fn start(&self, cwd: &Path, resume: Option<&SessionId>) -> Result<AgentHandle, HostError>;
+    fn start(
+        &self,
+        cwd: &Path,
+        resume: Option<&SessionId>,
+        options: &SessionOptions,
+    ) -> Result<AgentHandle, HostError>;
 }
 
 pub trait AgentControl: Send {
@@ -148,6 +160,13 @@ pub trait AgentControl: Send {
     ) -> Result<(), HostError>;
     /// Cuts the running turn short; the process stays alive.
     fn interrupt(&mut self) -> Result<(), HostError>;
+    /// Changes how the session asks for permission (see
+    /// [`crate::domain::PERMISSION_MODES`]).
+    fn set_permission_mode(&mut self, mode: &str) -> Result<(), HostError>;
+    /// Changes the model (an alias like `opus`; `default` for Claude's own).
+    fn set_model(&mut self, model: &str) -> Result<(), HostError>;
+    /// Changes the effort level (empty for Claude's own default).
+    fn set_effort(&mut self, effort: &str) -> Result<(), HostError>;
     /// Ends the process (closing its input first, then forcing it).
     fn stop(&mut self);
 }

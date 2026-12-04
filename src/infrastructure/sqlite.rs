@@ -12,7 +12,8 @@ use crate::application::ports::{
 };
 use crate::domain::{
     AttentionId, AttentionItem, AttentionKind, Event, EventId, EventKind, Millis, NewAttention,
-    NewEvent, Origin, Session, SessionDigest, SessionId, SessionStatus, TitleSource,
+    NewEvent, Origin, Session, SessionDigest, SessionId, SessionOptions, SessionStatus,
+    TitleSource,
 };
 
 /// Ordered schema migrations; index + 1 is the resulting `user_version`.
@@ -70,6 +71,15 @@ ALTER TABLE sessions ADD COLUMN title_updated_at INTEGER;
 ALTER TABLE sessions ADD COLUMN last_message     TEXT;
 ALTER TABLE sessions ADD COLUMN last_message_at  INTEGER;
 ALTER TABLE sessions ADD COLUMN seen_at          INTEGER;
+"#,
+    // 3: model, effort and permission mode of sessions Flowba runs (beta.5).
+    r#"
+CREATE TABLE session_options (
+    session_id TEXT PRIMARY KEY,
+    model      TEXT NOT NULL DEFAULT '',
+    effort     TEXT NOT NULL DEFAULT '',
+    mode       TEXT NOT NULL DEFAULT 'default'
+);
 "#,
 ];
 
@@ -337,10 +347,43 @@ impl SessionStore for SqliteStore {
     }
 
     fn delete(&self, id: &SessionId) -> StoreResult<bool> {
-        let removed = self
-            .conn()?
-            .execute("DELETE FROM sessions WHERE id = ?1", params![id.as_str()])?;
+        let conn = self.conn()?;
+        conn.execute(
+            "DELETE FROM session_options WHERE session_id = ?1",
+            params![id.as_str()],
+        )?;
+        let removed = conn.execute("DELETE FROM sessions WHERE id = ?1", params![id.as_str()])?;
         Ok(removed == 1)
+    }
+
+    fn options(&self, id: &SessionId) -> StoreResult<Option<SessionOptions>> {
+        Ok(self
+            .conn()?
+            .query_row(
+                "SELECT model, effort, mode FROM session_options WHERE session_id = ?1",
+                params![id.as_str()],
+                |r| {
+                    Ok(SessionOptions {
+                        model: r.get(0)?,
+                        effort: r.get(1)?,
+                        mode: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    fn save_options(&self, id: &SessionId, options: &SessionOptions) -> StoreResult<()> {
+        self.conn()?.execute(
+            "INSERT INTO session_options (session_id, model, effort, mode) VALUES (?1, ?2, ?3, ?4)              ON CONFLICT(session_id) DO UPDATE SET model = excluded.model,              effort = excluded.effort, mode = excluded.mode",
+            params![
+                id.as_str(),
+                options.model,
+                options.effort,
+                options.mode
+            ],
+        )?;
+        Ok(())
     }
 
     fn set_title(
