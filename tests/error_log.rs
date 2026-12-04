@@ -1,5 +1,6 @@
 use flowba::infrastructure::error_log::{
-    ErrorLog, RUNNING_MARKER, begin_run, end_run, panic_message, panic_report,
+    ErrorLog, PreviousRun, RUNNING_MARKER, begin_run, end_run, panic_message, panic_report,
+    panic_summary, record_panic,
 };
 
 #[test]
@@ -37,14 +38,31 @@ fn a_full_log_is_rotated_once() {
 #[test]
 fn a_run_that_did_not_close_is_noticed_next_time() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(!begin_run(dir.path()), "first run ever");
+    assert_eq!(begin_run(dir.path()), PreviousRun::Clean, "first run ever");
     assert!(dir.path().join(RUNNING_MARKER).exists());
     end_run(dir.path());
     assert!(!dir.path().join(RUNNING_MARKER).exists());
 
-    assert!(!begin_run(dir.path()), "previous run closed cleanly");
-    // No end_run: the process died.
-    assert!(begin_run(dir.path()), "previous run crashed");
+    assert_eq!(begin_run(dir.path()), PreviousRun::Clean, "closed cleanly");
+    // No end_run and no panic: killed from outside.
+    assert_eq!(begin_run(dir.path()), PreviousRun::Vanished);
+    assert!(PreviousRun::Vanished.crashed());
+}
+
+#[test]
+fn a_panic_is_named_on_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    begin_run(dir.path());
+    let summary = panic_summary("index out of bounds\nmore", Some("src/main.rs:10:5"));
+    assert_eq!(summary, "index out of bounds (src/main.rs:10:5)");
+    record_panic(dir.path(), &summary);
+
+    assert_eq!(
+        begin_run(dir.path()),
+        PreviousRun::Panicked("index out of bounds (src/main.rs:10:5)".into())
+    );
+    // The new run starts with a fresh marker.
+    assert_eq!(begin_run(dir.path()), PreviousRun::Vanished);
 }
 
 #[test]

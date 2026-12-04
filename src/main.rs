@@ -43,7 +43,7 @@ use flowba::infrastructure::claude_titles::ClaudeTitleGenerator;
 use flowba::infrastructure::clock::SystemClock;
 use flowba::infrastructure::desktop;
 use flowba::infrastructure::error_log::{
-    self, APP_LOG_FILE, CLAUDE_LOG_FILE, ErrorLog, panic_message, panic_report,
+    self, APP_LOG_FILE, CLAUDE_LOG_FILE, ErrorLog, PreviousRun, panic_message, panic_report,
 };
 use flowba::infrastructure::git_changes::GitChanges;
 use flowba::infrastructure::git_worktrees::GitWorktrees;
@@ -534,7 +534,7 @@ impl Screen {
         }
         let selected = app.get_selected_session().to_string();
         if selected.is_empty() {
-            let folder = PathBuf::from(app.get_selected_folder().as_str());
+            let folder = PathBuf::from(app.get_compose_folder().as_str());
             if folder.as_os_str().is_empty() {
                 return;
             }
@@ -869,6 +869,9 @@ impl Screen {
         }
         app.set_folder_title(picked.map(|f| f.title.clone()).unwrap_or_default());
         app.set_folder_branches(picked.map_or(0, |f| f.branches));
+        let (compose_cwd, compose_title) = gui::compose_folder(&cards, &folder).unwrap_or_default();
+        app.set_compose_folder(compose_cwd.into());
+        app.set_compose_folder_title(compose_title.into());
         let visible = filter_cards(&cards, &app.get_search());
         gui::sync_in_place(&self.folders, gui::folder_rows(&visible));
         gui::sync_in_place(&self.sidebar, gui::folder_cards(&visible, &folder));
@@ -1171,35 +1174,44 @@ fn log_error(message: impl AsRef<str>) {
 }
 
 /// Opens the log, records every panic (any thread) with its location and
-/// backtrace, and tells whether the previous run ended without closing.
-fn start_logging(logs: &Path) -> bool {
+/// backtrace, and tells how the previous run ended.
+fn start_logging(logs: &Path) -> PreviousRun {
     let log = APP_LOG.get_or_init(|| Arc::new(ErrorLog::new(logs.join(APP_LOG_FILE))));
-    let previous = std::panic::take_hook();
+    let previous_hook = std::panic::take_hook();
     let hook_log = log.clone();
+    let hook_logs = logs.to_path_buf();
     std::panic::set_hook(Box::new(move |info| {
         let location = info
             .location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+        let message = panic_message(info.payload());
+        // For the notice on the next start: what and where, in one line.
+        error_log::record_panic(
+            &hook_logs,
+            &error_log::panic_summary(&message, location.as_deref()),
+        );
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
         hook_log.append(&panic_report(
             std::thread::current().name(),
-            &panic_message(info.payload()),
+            &message,
             location,
             Some(&backtrace),
         ));
-        previous(info);
+        previous_hook(info);
     }));
-    let crashed = error_log::begin_run(logs);
+    let previous = error_log::begin_run(logs);
     log.append(&format!(
         "Flowba {} started{}",
         flowba::VERSION,
-        if crashed {
-            " (the previous run did not close cleanly)"
-        } else {
-            ""
+        match &previous {
+            PreviousRun::Clean => String::new(),
+            PreviousRun::Panicked(what) => format!(" (the previous run panicked: {what})"),
+            PreviousRun::Vanished => " (the previous run ended without closing and logged no \
+                 panic: closed from outside, e.g. Task Manager or shutdown, or a native crash)"
+                .to_string(),
         }
     ));
-    crashed
+    previous
 }
 
 /// Debug builds only: `FLOWBA_TEST_PANIC=1` panics on the UI thread two
@@ -1230,7 +1242,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let data = data_dir(system_env);
     let logs = logs_dir(system_env);
-    let crashed = start_logging(&logs);
+    let previous_run = start_logging(&logs);
     updater::clean_updates(&data);
     let install = std::env::current_exe()
         .map(|exe| install_kind(&exe))
@@ -1680,7 +1692,8 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    app.set_crashed(crashed);
+    app.set_crashed(previous_run.crashed());
+    app.set_crash_detail(gui::es_crash_detail(&previous_run).into());
     app.on_open_error_log({
         let screen = screen.clone();
         let file = logs.join(APP_LOG_FILE);
