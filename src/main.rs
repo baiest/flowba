@@ -40,6 +40,7 @@ use flowba::domain::{
     AttentionId, AttentionItem, PermissionAnswer, Session, SessionId, TitleSource,
 };
 use flowba::infrastructure::claude_host::ClaudeHost;
+use flowba::infrastructure::claude_settings::read_settings;
 use flowba::infrastructure::claude_titles::ClaudeTitleGenerator;
 use flowba::infrastructure::clock::SystemClock;
 use flowba::infrastructure::desktop;
@@ -53,7 +54,9 @@ use flowba::infrastructure::hook_setup::{HookSetup, HookState, shipped_hook};
 use flowba::infrastructure::memory::{
     InMemoryAttentionStore, InMemoryEventStore, InMemorySessionStore,
 };
-use flowba::infrastructure::paths::{data_dir, db_path, logs_dir, no_project_dir, system_env};
+use flowba::infrastructure::paths::{
+    claude_settings_path, data_dir, db_path, logs_dir, no_project_dir, system_env,
+};
 use flowba::infrastructure::preferences::{PREFERENCES_FILE, Preferences};
 use flowba::infrastructure::sqlite::SqliteStore;
 use flowba::infrastructure::terminal;
@@ -174,6 +177,9 @@ struct Screen {
     /// text), sent once it is reopened (after "Continuar igual" if it seemed
     /// open elsewhere).
     pending_message: RefCell<Option<(String, String)>>,
+    /// Claude Code's own model and effort as labels, with the settings
+    /// file's modification time they were read at.
+    claude_defaults: RefCell<Option<(std::time::SystemTime, (String, String))>>,
 }
 
 impl Screen {
@@ -580,6 +586,26 @@ impl Screen {
         });
     }
 
+    /// What a session that picks no model or effort gets, as Claude Code's
+    /// settings say; re-read only when the file changes.
+    fn show_claude_defaults(&self, app: &AppWindow) {
+        let Some(path) = claude_settings_path(system_env) else {
+            return;
+        };
+        let modified = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let mut cache = self.claude_defaults.borrow_mut();
+        if cache.as_ref().is_some_and(|(at, _)| *at == modified) {
+            return;
+        }
+        let settings = read_settings(&path).ok();
+        let (model, effort) = gui::claude_default_labels(settings.as_ref());
+        app.set_claude_model_label(model.as_str().into());
+        app.set_claude_effort_label(effort.as_str().into());
+        *cache = Some((modified, (model, effort)));
+    }
+
     /// "+" on a project: a new Claude Code session in its folder.
     fn new_session(&self, cwd: &Path) {
         self.start_session(cwd, true, None);
@@ -883,6 +909,7 @@ impl Screen {
         let prefs = Preferences::load(&self.prefs_path);
         self.notify_finished_turns(&app, &prefs, &cards, &timeline);
         self.request_titles(&prefs, &sessions, &timeline);
+        self.show_claude_defaults(&app);
 
         let every_folder = gui::folder_rows(&cards);
         let mut folder = app.get_selected_folder().to_string();
@@ -1338,6 +1365,7 @@ fn main() -> Result<(), slint::PlatformError> {
         )),
         title_requests,
         pending_message: RefCell::default(),
+        claude_defaults: RefCell::default(),
     });
     app.set_version(flowba::VERSION.into());
     app.set_check_updates(screen.updates.checks_enabled());

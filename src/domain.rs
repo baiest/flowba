@@ -332,7 +332,7 @@ pub struct SessionOptions {
 /// plans without touching anything, or lets Claude's classifier decide.
 pub const PERMISSION_MODES: [&str; 4] = ["default", "acceptEdits", "plan", "auto"];
 /// Model aliases Flowba offers; empty is Claude Code's default.
-pub const MODELS: [&str; 5] = ["", "fable", "opus", "sonnet", "haiku"];
+pub const MODELS: [&str; 6] = ["", "fable", "opus", "sonnet", "haiku", "opusplan"];
 /// Effort levels Flowba offers; empty is Claude Code's default.
 pub const EFFORTS: [&str; 6] = ["", "low", "medium", "high", "xhigh", "max"];
 

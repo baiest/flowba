@@ -42,6 +42,11 @@ versions follow [SemVer](https://semver.org/). Betas are numbered
   work as before.
 
 ### Changed
+- **The pickers say what you get, with icons.** No more "Predeterminado":
+  when a session picks no model or effort, the pickers show Claude Code's
+  own setting (for example "Opus Plan" and "Bajo" from `~/.claude/settings.json`).
+  New model choice: Opus Plan. Their arrows are always shown, so hovering no
+  longer shifts the row.
 - **Quieter message box.** One rounded row with the send button inside; the
   model, effort and mode sit under it as plain text, like Claude Desktop.
 - Flowba's own naming calls never show up as sessions, even with a hook

@@ -165,6 +165,8 @@ global Icons {
     out property <string> close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
     out property <string> fork: "M14 4l2.29 2.29-2.88 2.88 1.42 1.42 2.88-2.88L20 10V4zm-4 0H4v6l2.29-2.29 4.71 4.7V20h2v-8.41l-5.29-5.3z";
     out property <string> check: "M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+    out property <string> bolt: "M11 21h-1l1-7H7.5c-.88 0-.33-.75-.31-.78C8.48 10.94 10.42 7.54 13.01 3h1l-1 7h3.51c.4 0 .62.19.4.66C12.97 17.55 11 21 11 21z";
+    out property <string> shield: "M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z";
     out property <string> stacks:"M12 2 2 7l10 5 10-5-10-5zm0 13-7.5-3.75L2 12.5l10 5 10-5-2.5-1.25L12 15zm0 5-7.5-3.75L2 17.5l10 5 10-5-2.5-1.25L12 20z";
 }
 
@@ -943,6 +945,8 @@ component PickerPill inherits Rectangle {
     // For screen readers and tests only.
     in property <string> title;
     in property <string> value-label;
+    // What kind of choice it is.
+    in property <string> icon;
     // Secondary text (the effort next to the model).
     in property <bool> muted;
     in property <bool> open;
@@ -963,16 +967,27 @@ component PickerPill inherits Rectangle {
     HorizontalLayout {
         padding-left: 6px;
         padding-right: 6px;
-        spacing: 4px;
+        spacing: 5px;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon {
+                commands: root.icon;
+                width: 13px;
+                height: 13px;
+                fill: root.open || touch.has-hover ? Theme.on-surface-variant : Theme.outline;
+            }
+        }
         Text {
             accessible-role: none;
             text: root.value-label;
-            color: root.muted ? Theme.outline : Theme.on-surface-variant;
+            color: root.open || touch.has-hover ? Theme.on-surface
+                : root.muted ? Theme.outline : Theme.on-surface-variant;
             font-size: 12px;
             vertical-alignment: center;
         }
-        // Drawn, not a ▾ glyph: Windows' UI font has none.
-        if root.open || touch.has-hover: VerticalLayout {
+        // Always there, so hovering never shifts the row. Drawn, not a ▾
+        // glyph: Windows' UI font has none.
+        VerticalLayout {
             alignment: center;
             Chevron { open: root.open; stroke: Theme.outline; }
         }
@@ -992,6 +1007,10 @@ component Composer inherits VerticalLayout {
     in property <string> model;
     // "" (Claude's default) | "low" | "medium" | "high" | "xhigh" | "max"
     in property <string> effort;
+    // What "" (Claude Code's own choice) is, from its settings: never shown
+    // as "default", always as the model and effort it is.
+    in property <string> default-model-label;
+    in property <string> default-effort-label;
     callback send(string);
     callback stop();
     // kind: "mode" | "model" | "effort"
@@ -1006,14 +1025,13 @@ component Composer inherits VerticalLayout {
         { value: "auto", label: "Auto" },
     ];
     property <[Choice]> models: [
-        { value: "", label: "Predeterminado" },
         { value: "fable", label: "Fable" },
         { value: "opus", label: "Opus" },
         { value: "sonnet", label: "Sonnet" },
         { value: "haiku", label: "Haiku" },
+        { value: "opusplan", label: "Opus Plan" },
     ];
     property <[Choice]> efforts: [
-        { value: "", label: "Predeterminado" },
         { value: "low", label: "Bajo" },
         { value: "medium", label: "Medio" },
         { value: "high", label: "Alto" },
@@ -1029,7 +1047,8 @@ component Composer inherits VerticalLayout {
             : "Manual";
     }
     function model-label() -> string {
-        return root.model == "" ? "Modelo por defecto"
+        return root.model == "" ? root.default-model-label
+            : root.model == "opusplan" ? "Opus Plan"
             : root.model == "fable" ? "Fable"
             : root.model == "opus" ? "Opus"
             : root.model == "sonnet" ? "Sonnet"
@@ -1037,7 +1056,7 @@ component Composer inherits VerticalLayout {
             : root.model;
     }
     function effort-label() -> string {
-        return root.effort == "" ? "Esfuerzo por defecto"
+        return root.effort == "" ? root.default-effort-label
             : root.effort == "low" ? "Bajo"
             : root.effort == "medium" ? "Medio"
             : root.effort == "high" ? "Alto"
@@ -1168,12 +1187,14 @@ component Composer inherits VerticalLayout {
         padding-right: 4px;
         PickerPill {
             title: "Modelo";
+            icon: Icons.sparkle;
             value-label: root.model-label();
             open: root.open-picker == "model";
             clicked => { root.toggle("model"); }
         }
         PickerPill {
             title: "Esfuerzo";
+            icon: Icons.bolt;
             value-label: root.effort-label();
             muted: true;
             open: root.open-picker == "effort";
@@ -1182,6 +1203,7 @@ component Composer inherits VerticalLayout {
         Rectangle { width: 8px; }
         PickerPill {
             title: "Modo";
+            icon: Icons.shield;
             value-label: root.mode-label();
             open: root.open-picker == "mode";
             clicked => { root.toggle("mode"); }
@@ -2362,6 +2384,10 @@ export component AppWindow inherits Window {
     // under "Todas" the one used last ("" when there is none).
     in property <string> compose-folder;
     in property <string> compose-folder-title;
+    // Claude Code's own model and effort (its settings), for sessions that
+    // don't pick one.
+    in property <string> claude-model-label;
+    in property <string> claude-effort-label;
     in property <int> folder-branches;
     // The overview shows "cards" or the global "activity".
     in-out property <string> overview-tab: "cards";
@@ -3272,6 +3298,8 @@ export component AppWindow inherits Window {
             // folder's cards: starts a new session there with the message.
             if root.live || root.selected-session != "" || root.compose-folder != "": Composer {
                 busy: root.live && root.live-busy;
+                default-model-label: root.claude-model-label;
+                default-effort-label: root.claude-effort-label;
                 placeholder: root.selected-session != ""
                     ? (root.live ? "Escríbele a Claude (Shift+Enter: nueva línea)" : "Escríbele para continuar esta sesión")
                     : root.selected-folder != ""
