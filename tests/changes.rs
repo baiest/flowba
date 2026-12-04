@@ -157,3 +157,14 @@ fn several_edits_are_separated_and_other_tools_have_no_diff() {
     assert!(proposed_change("Bash", r#"{"command":"ls"}"#, &nothing).is_none());
     assert!(proposed_change("Edit", "no json", &nothing).is_none());
 }
+
+#[test]
+fn a_windows_file_still_gets_its_real_line_number() {
+    // CRLF on disk, LF in what Claude sends.
+    let file = "uno\r\ndos\r\ntres\r\ncuatro\r\ncinco\r\nseis\r\n";
+    let input =
+        r#"{"file_path":"demo.txt","old_string":"tres\ncuatro","new_string":"TRES\ncuatro"}"#;
+    let c = proposed_change("Edit", input, &|_| Some(file.to_string())).unwrap();
+    assert_eq!(c.lines[0].old_no, Some(3));
+    assert_eq!(c.lines[0].kind, LineKind::Removed);
+}
