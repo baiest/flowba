@@ -122,26 +122,9 @@ export class Flowba {
   async shot(label) {
     this.shots += 1;
     const file = join(OUT, `${String(this.shots).padStart(2, "0")}-${label}.png`);
-    const script = `
-      Add-Type -AssemblyName System.Drawing
-      Add-Type -TypeDefinition @'
-      using System; using System.Runtime.InteropServices;
-      public static class P {
-        public struct RECT { public int L, T, R, B; }
-        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-        [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
-      }
-'@
-      $p = Get-Process flowba | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-      $r = New-Object P+RECT
-      [P]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null
-      $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
-      $g = [System.Drawing.Graphics]::FromImage($bmp)
-      $dc = $g.GetHdc()
-      [P]::PrintWindow($p.MainWindowHandle, $dc, 2) | Out-Null
-      $g.ReleaseHdc($dc)
-      $bmp.Save('${file}', [System.Drawing.Imaging.ImageFormat]::Png)`;
-    execFileSync("powershell", ["-NoProfile", "-Command", script]);
+    // The same capture Claude uses to look at the app (scripts/flowba-shot.ps1).
+    const script = new URL("../../scripts/flowba-shot.ps1", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+    execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Out", file]);
     return file;
   }
 
